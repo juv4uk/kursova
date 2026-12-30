@@ -10,38 +10,58 @@ permissions:
 
 jobs:
   build-test:
-    name: ${{ matrix.compiler.name }}${{ matrix.compiler.sanitize == 'ON' && ' + ASan/UBSan' || '' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        compiler:
-          - { name: gcc, cxx: g++, sanitize: 'ON' }
-          - { name: clang, cxx: clang++, sanitize: 'OFF' }
+        include:
+          - name: Linux gcc + ASan/UBSan
+            os: ubuntu-latest
+            cxx: g++
+            sanitize: 'ON'
+            asan: detect_leaks=1:abort_on_error=1
+          - name: Linux clang
+            os: ubuntu-latest
+            cxx: clang++
+            sanitize: 'OFF'
+            asan: ''
+          - name: macOS Apple clang + ASan/UBSan
+            os: macos-latest
+            cxx: clang++
+            sanitize: 'ON'
+            asan: abort_on_error=1
+          - name: Windows MSVC
+            os: windows-latest
+            cxx: ''
+            sanitize: 'OFF'
+            asan: ''
+    env:
+      ASAN_OPTIONS: ${{ matrix.asan }}
+      UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Configure
+        env:
+          CXX: ${{ matrix.cxx }}
         run: >
           cmake -S . -B build
-          -DCMAKE_CXX_COMPILER=${{ matrix.compiler.cxx }}
           -DCMAKE_BUILD_TYPE=Debug
-          -DKURSOVA_SANITIZE=${{ matrix.compiler.sanitize }}
+          -DKURSOVA_SANITIZE=${{ matrix.sanitize }}
 
       - name: Build
-        run: cmake --build build --parallel
+        run: cmake --build build --config Debug --parallel
 
       - name: Test
-        env:
-          ASAN_OPTIONS: detect_leaks=1:abort_on_error=1
-          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
-        run: ctest --test-dir build --output-on-failure
+        run: ctest --test-dir build -C Debug --output-on-failure
 
       - name: Run example
-        env:
-          ASAN_OPTIONS: detect_leaks=1:abort_on_error=1
-          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
-        run: ./build/kursova
+        run: |
+          if [ -x build/kursova ]; then ./build/kursova; else ./build/Debug/kursova.exe; fi

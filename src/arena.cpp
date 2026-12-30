@@ -33,7 +33,8 @@ void* Arena::alloc(std::size_t size, std::size_t align) {
     // new[] не обіцяє довільного вирівнювання початку буфера,
     // тому відступ рахуємо від справжньої адреси.
     const auto addr = reinterpret_cast<std::uintptr_t>(buffer_ + offset_);
-    const std::size_t padding = static_cast<std::size_t>(-addr & (align - 1));
+    const std::size_t misalign = static_cast<std::size_t>(addr & (align - 1));
+    const std::size_t padding = misalign == 0 ? 0 : align - misalign;
     const std::size_t free = capacity_ - offset_;
     if (padding > free || size > free - padding) {
         return nullptr;
