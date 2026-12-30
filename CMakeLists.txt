@@ -1,0 +1,35 @@
+cmake_minimum_required(VERSION 3.16)
+project(kursova LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+option(KURSOVA_SANITIZE "Build with AddressSanitizer and UBSan" OFF)
+
+if(MSVC)
+  add_compile_options(/W4)
+else()
+  add_compile_options(-Wall -Wextra -Wpedantic)
+  if(KURSOVA_SANITIZE)
+    add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
+    add_link_options(-fsanitize=address,undefined)
+  endif()
+endif()
+
+enable_testing()
+
+file(GLOB KURSOVA_SOURCES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/*.cpp)
+if(KURSOVA_SOURCES)
+  add_executable(kursova ${KURSOVA_SOURCES})
+  target_include_directories(kursova PRIVATE ${CMAKE_SOURCE_DIR}/src)
+endif()
+
+file(GLOB KURSOVA_TESTS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/tests/*.cpp)
+foreach(test_src ${KURSOVA_TESTS})
+  get_filename_component(test_name ${test_src} NAME_WE)
+  add_executable(${test_name} ${test_src})
+  target_include_directories(${test_name} PRIVATE ${CMAKE_SOURCE_DIR}/src)
+  add_test(NAME ${test_name} COMMAND ${test_name})
+endforeach()
