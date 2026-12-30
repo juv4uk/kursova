@@ -20,16 +20,19 @@ endif()
 
 enable_testing()
 
-file(GLOB KURSOVA_SOURCES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/*.cpp)
-if(KURSOVA_SOURCES)
-  add_executable(kursova ${KURSOVA_SOURCES})
-  target_include_directories(kursova PRIVATE ${CMAKE_SOURCE_DIR}/src)
-endif()
+# Усе з src/, крім main.cpp, іде в бібліотеку, щоб тести її теж бачили.
+file(GLOB KURSOVA_LIB_SOURCES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/*.cpp)
+list(REMOVE_ITEM KURSOVA_LIB_SOURCES ${CMAKE_SOURCE_DIR}/src/main.cpp)
+add_library(kursova_lib STATIC ${KURSOVA_LIB_SOURCES})
+target_include_directories(kursova_lib PUBLIC ${CMAKE_SOURCE_DIR}/src)
+
+add_executable(kursova ${CMAKE_SOURCE_DIR}/src/main.cpp)
+target_link_libraries(kursova PRIVATE kursova_lib)
 
 file(GLOB KURSOVA_TESTS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/tests/*.cpp)
 foreach(test_src ${KURSOVA_TESTS})
   get_filename_component(test_name ${test_src} NAME_WE)
   add_executable(${test_name} ${test_src})
-  target_include_directories(${test_name} PRIVATE ${CMAKE_SOURCE_DIR}/src)
+  target_link_libraries(${test_name} PRIVATE kursova_lib)
   add_test(NAME ${test_name} COMMAND ${test_name})
 endforeach()
