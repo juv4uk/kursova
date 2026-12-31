@@ -351,9 +351,45 @@ void expect_ident(char* out) {
 
 // ------------------------------------------------------------ типи й символи
 
-enum Ty { TY_VOID, TY_INT, TY_UINT, TY_BOOL, TY_CHAR, TY_INT_PTR, TY_BOOL_PTR, TY_CHAR_PTR, TY_NULLPTR };
+enum Ty {
+    TY_VOID, TY_INT, TY_UINT, TY_BOOL, TY_CHAR,
+    TY_INT_PTR, TY_UINT_PTR, TY_BOOL_PTR, TY_CHAR_PTR,
+    TY_CONST_INT_PTR, TY_CONST_UINT_PTR, TY_CONST_BOOL_PTR, TY_CONST_CHAR_PTR,
+    TY_NULLPTR
+};
 
-bool is_pointer(Ty t) { return t == TY_INT_PTR || t == TY_BOOL_PTR || t == TY_CHAR_PTR; }
+bool is_pointer(Ty t) {
+    return t == TY_INT_PTR || t == TY_UINT_PTR || t == TY_BOOL_PTR || t == TY_CHAR_PTR ||
+           t == TY_CONST_INT_PTR || t == TY_CONST_UINT_PTR ||
+           t == TY_CONST_BOOL_PTR || t == TY_CONST_CHAR_PTR;
+}
+
+bool is_const_pointer(Ty t) {
+    return t == TY_CONST_INT_PTR || t == TY_CONST_UINT_PTR ||
+           t == TY_CONST_BOOL_PTR || t == TY_CONST_CHAR_PTR;
+}
+
+Ty pointer_base_type(Ty t) {
+    if (t == TY_INT_PTR || t == TY_CONST_INT_PTR) return TY_INT;
+    if (t == TY_UINT_PTR || t == TY_CONST_UINT_PTR) return TY_UINT;
+    if (t == TY_BOOL_PTR || t == TY_CONST_BOOL_PTR) return TY_BOOL;
+    if (t == TY_CHAR_PTR || t == TY_CONST_CHAR_PTR) return TY_CHAR;
+    error("очікувався типізований вказівник");
+    return TY_VOID;
+}
+
+Ty make_pointer_type(Ty base, bool pointee_const) {
+    if (base == TY_INT) return pointee_const ? TY_CONST_INT_PTR : TY_INT_PTR;
+    if (base == TY_UINT) return pointee_const ? TY_CONST_UINT_PTR : TY_UINT_PTR;
+    if (base == TY_BOOL) return pointee_const ? TY_CONST_BOOL_PTR : TY_BOOL_PTR;
+    if (base == TY_CHAR) return pointee_const ? TY_CONST_CHAR_PTR : TY_CHAR_PTR;
+    error("вказівник на цей тип поки не підтримується");
+    return TY_VOID;
+}
+
+bool compatible_pointer_types(Ty a, Ty b) {
+    return is_pointer(a) && is_pointer(b) && pointer_base_type(a) == pointer_base_type(b);
+}
 
 const int MAX_PARAMS = 16;
 
@@ -378,6 +414,7 @@ struct Local {
     Ty ty;
     int index;
     int depth;
+    bool is_const;
 };
 
 struct Global {
@@ -385,6 +422,7 @@ struct Global {
     Ty ty;
     int address;
     int initial;
+    bool is_const;
 };
 
 struct EnumType {
@@ -477,7 +515,7 @@ Local* find_local(const char* name) {
     return nullptr;
 }
 
-Local* add_local(const char* name, Ty ty) {
+Local* add_local(const char* name, Ty ty, bool is_const = false) {
     for (int i = nlocals - 1; i >= 0 && locals[i].depth == scope_depth; --i)
         if (name[0] && same(locals[i].name, name)) error("змінну вже оголошено в цій області");
     if (nlocals == MAX_LOCALS) error("забагато змінних");
@@ -486,6 +524,7 @@ Local* add_local(const char* name, Ty ty) {
     l->ty = ty;
     l->index = next_index++;
     l->depth = scope_depth;
+    l->is_const = is_const;
     return l;
 }
 
@@ -502,11 +541,12 @@ void close_scope() {
 }
 
 bool at_type() {
-    return is("int") || is("unsigned") || is("bool") || is("char") || is("void") ||
+    return is("const") || is("int") || is("unsigned") || is("bool") || is("char") || is("void") ||
            (cur.kind == IDENT && find_enum_type(cur.text) >= 0);
 }
 
-Ty parse_type() {
+Ty parse_type(bool* object_const = nullptr) {
+    bool qualified = accept("const");
     Ty base;
     if (accept("unsigned")) {
         accept("int");
@@ -523,13 +563,16 @@ Ty parse_type() {
         error("очікувався тип");
         return TY_VOID;
     }
+    if (accept("const")) {
+        if (qualified) error("const повторюється в типі");
+        qualified = true;
+    }
     if (accept("*")) {
         if (accept("*")) error("багаторівневі вказівники поки не підтримуються");
-        if (base == TY_INT) return TY_INT_PTR;
-        if (base == TY_BOOL) return TY_BOOL_PTR;
-        if (base == TY_CHAR) return TY_CHAR_PTR;
-        error("вказівник на void поки не підтримується");
+        if (object_const) *object_const = false;
+        return make_pointer_type(base, qualified);
     }
+    if (object_const) *object_const = qualified;
     return base;
 }
 
@@ -682,10 +725,11 @@ void convert(Ty from, Ty to) {
         error("nullptr дозволено лише як вказівникове значення");
     }
     if (is_pointer(from) || is_pointer(to)) {
-        if (from == to) return;
+        if (compatible_pointer_types(from, to) &&
+            (is_const_pointer(to) || !is_const_pointer(from))) return;
         if (is_pointer(from) && !is_pointer(to))
             error("вказівник не можна використовувати як число");
-        error("несумісні типи вказівників");
+        error("несумісні типи вказівників або втрата const");
     }
     if ((from == TY_INT && to == TY_UINT) || (from == TY_UINT && to == TY_INT)) return;
     if (to == TY_BOOL) to_bool(from);
@@ -756,6 +800,7 @@ Local* local_named() {
 
 // i++ / i-- (значення — старе) і ++i / --i (значення — нове)
 Ty inc_dec(Local* l, bool increment, bool prefix) {
+    if (l->is_const) error("не можна змінювати const-змінну");
     if (l->ty != TY_INT && l->ty != TY_CHAR) error("++/-- лише для int або char");
     int address = alloc_temp();
     int old_value = prefix ? -1 : alloc_temp();
@@ -782,6 +827,7 @@ Ty inc_dec(Local* l, bool increment, bool prefix) {
 
 Ty inc_dec_global(int index, bool increment, bool prefix) {
     Global* g = &globals[index];
+    if (g->is_const) error("не можна змінювати const-змінну");
     if (g->ty != TY_INT && g->ty != TY_CHAR) error("++/-- лише для int або char");
     int temp = alloc_temp();
     emit_global_get(index);
@@ -876,31 +922,25 @@ Ty parse_unary() {
         if (cur.kind != IDENT) error("адресується лише скалярна змінна");
         Local* local = find_local(cur.text);
         if (local) {
-            Ty pointer_type = local->ty == TY_INT ? TY_INT_PTR :
-                              local->ty == TY_BOOL ? TY_BOOL_PTR :
-                              local->ty == TY_CHAR ? TY_CHAR_PTR : TY_VOID;
-            if (pointer_type == TY_VOID) error("адреса такого типу поки не підтримується");
+            Ty pointer = make_pointer_type(local->ty, local->is_const);
+            if (pointer == TY_VOID) error("адреса такого типу поки не підтримується");
             advance();
             emit_local_address(local->index);
-            return pointer_type;
+            return pointer;
         }
         int g = find_global(cur.text);
         if (g < 0) error("змінну не оголошено");
         Global* value = &globals[g];
-        Ty pointer_type = value->ty == TY_INT ? TY_INT_PTR :
-                          value->ty == TY_BOOL ? TY_BOOL_PTR :
-                          value->ty == TY_CHAR ? TY_CHAR_PTR : TY_VOID;
-        if (pointer_type == TY_VOID)
+        Ty pointer = make_pointer_type(value->ty, value->is_const);
+        if (pointer == TY_VOID)
             error("адреса глобального вказівника поки не підтримується");
         advance();
         emit_const(value->address);
-        return pointer_type;
+        return pointer;
     }
     if (accept("*")) {
         Ty pointer_type = parse_unary();
-        Ty target = pointer_type == TY_INT_PTR ? TY_INT :
-                    pointer_type == TY_BOOL_PTR ? TY_BOOL :
-                    pointer_type == TY_CHAR_PTR ? TY_CHAR : TY_VOID;
+        Ty target = is_pointer(pointer_type) ? pointer_base_type(pointer_type) : TY_VOID;
         if (target == TY_VOID) error("розіменовується лише типізований вказівник");
         int address = alloc_temp();
         emit_local(OP_LOCAL_SET, address);
@@ -971,8 +1011,9 @@ Ty parse_mul() {
 }
 
 int pointer_element_size(Ty pointer) {
-    if (pointer == TY_INT_PTR) return 4;
-    if (pointer == TY_BOOL_PTR || pointer == TY_CHAR_PTR) return 1;
+    Ty base = pointer_base_type(pointer);
+    if (base == TY_INT || base == TY_UINT) return 4;
+    if (base == TY_BOOL || base == TY_CHAR) return 1;
     error("арифметика потребує типізованого вказівника");
     return 0;
 }
@@ -989,7 +1030,7 @@ Ty parse_add() {
             if (is_pointer(right)) {
                 if (op != OP_I32_SUB)
                     error("неприпустиме додавання двох вказівників");
-                if (t != right)
+                if (!compatible_pointer_types(t, right))
                     error("несумісні типи вказівників для віднімання");
                 emit(OP_I32_SUB);
                 if (element_size != 1) {
@@ -1078,7 +1119,7 @@ Ty parse_eq() {
         advance();
         Ty right = parse_rel();
         if (is_pointer(t) || is_pointer(right) || t == TY_NULLPTR || right == TY_NULLPTR) {
-            bool compatible = t == right ||
+            bool compatible = t == right || compatible_pointer_types(t, right) ||
                 (t == TY_NULLPTR && is_pointer(right)) ||
                 (right == TY_NULLPTR && is_pointer(t));
             if (!compatible) error("несумісні типи вказівників");
@@ -1172,6 +1213,7 @@ Ty parse_assign() {
     if (cur.kind == IDENT && at_assign_op(nxt)) {
         Local* l = find_local(cur.text);
         if (l) {
+            if (l->is_const) error("не можна змінювати const-змінну");
             advance();
             char operation[MAX_TEXT];
             copy_str(operation, cur.text, MAX_TEXT);
@@ -1199,6 +1241,7 @@ Ty parse_assign() {
         int g = find_global(cur.text);
         if (g >= 0) {
             Global* v = &globals[g];
+            if (v->is_const) error("не можна змінювати const-змінну");
             advance();
             char operation[MAX_TEXT];
             copy_str(operation, cur.text, MAX_TEXT);
@@ -1230,11 +1273,9 @@ void parse_expr_stmt() {
     if (is("*") && nxt.kind == IDENT && at_assign_op(after_nxt)) {
         advance();  // *
         Ty pointer = parse_unary();
-        Ty target;
-        if (pointer == TY_INT_PTR) target = TY_INT;
-        else if (pointer == TY_BOOL_PTR) target = TY_BOOL;
-        else if (pointer == TY_CHAR_PTR) target = TY_CHAR;
-        else error("операція потребує типізованого вказівника");
+        if (!is_pointer(pointer)) error("операція потребує типізованого вказівника");
+        if (is_const_pointer(pointer)) error("не можна змінювати дані через const-вказівник");
+        Ty target = pointer_base_type(pointer);
 
         int address = alloc_temp();
         emit_local(OP_LOCAL_SET, address);
@@ -1272,16 +1313,20 @@ void parse_switch();
 
 // int a = 1, b; — локалі wasm; без значення змінна дістає 0 (і в циклі теж).
 void parse_decl() {
-    Ty ty = parse_type();
+    bool is_const = false;
+    Ty ty = parse_type(&is_const);
     if (ty == TY_VOID) error("змінна не може мати тип void");
     for (;;) {
         char name[MAX_TEXT];
         expect_ident(name);
         int value_temp = alloc_temp();
         if (accept("=")) convert(parse_assign(), ty);
-        else emit_const(0);
+        else {
+            if (is_const) error("const-змінна потребує початкового значення");
+            emit_const(0);
+        }
         emit_local(OP_LOCAL_SET, value_temp);
-        Local* l = add_local(name, ty);  // ім'я видно після ініціалізатора
+        Local* l = add_local(name, ty, is_const);  // ім'я видно після ініціалізатора
         emit_local_address(l->index);
         emit_local(OP_LOCAL_GET, value_temp);
         emit_i32_store();
@@ -1444,7 +1489,7 @@ int declare_func(const char* name, Ty ret, int nparams, Ty* params, bool importe
     return f;
 }
 
-void parse_global_decl(Ty ty, char* first_name) {
+void parse_global_decl(Ty ty, char* first_name, bool is_const = false) {
     if (ty == TY_VOID) error("глобальна змінна не може мати тип void");
     char name[MAX_TEXT];
     copy_str(name, first_name, MAX_TEXT);
@@ -1453,7 +1498,9 @@ void parse_global_decl(Ty ty, char* first_name) {
             error("глобальну змінну вже оголошено");
         if (nglobals == MAX_GLOBALS) error("забагато глобальних змінних");
         int initial = 0;
-        if (accept("=")) {
+        bool has_initial = accept("=");
+        if (is_const && !has_initial) error("const-змінна потребує початкового значення");
+        if (has_initial) {
             if (is_pointer(ty)) {
                 if (!accept("nullptr"))
                     error("початкове значення вказівника має бути nullptr");
@@ -1482,6 +1529,7 @@ void parse_global_decl(Ty ty, char* first_name) {
         g->ty = ty;
         g->address = 4 + nglobals * 4;
         g->initial = initial;
+        g->is_const = is_const;
         ++nglobals;
         if (!accept(",")) break;
         expect_ident(name);
@@ -1632,23 +1680,26 @@ void parse_function() {
         advance();
         imported = true;
     }
-    Ty ret = parse_type();
+    bool ret_const = false;
+    Ty ret = parse_type(&ret_const);
     char name[MAX_TEXT];
     expect_ident(name);
     if (!is("(")) {
         if (imported) error("extern \"C\" підтримується лише для функцій");
-        parse_global_decl(ret, name);
+        parse_global_decl(ret, name, ret_const);
         return;
     }
     expect("(");
     Ty params[MAX_PARAMS];
+    bool param_const[MAX_PARAMS];
     char pnames[MAX_PARAMS][MAX_TEXT];
     int n = 0;
     if (is("void") && nxt.kind == PUNCT && same(nxt.text, ")")) advance();
     if (!is(")")) {
         for (;;) {
             if (n == MAX_PARAMS) error("забагато параметрів");
-            params[n] = parse_type();
+            param_const[n] = false;
+            params[n] = parse_type(&param_const[n]);
             if (params[n] == TY_VOID) error("параметр не може мати тип void");
             pnames[n][0] = '\0';
             if (cur.kind == IDENT) expect_ident(pnames[n]);
@@ -1674,7 +1725,7 @@ void parse_function() {
     nloops = 0;
     nbreaks = 0;
     open_scope();
-    for (int i = 0; i < n; ++i) add_local(pnames[i][0] ? pnames[i] : "", params[i]);
+    for (int i = 0; i < n; ++i) add_local(pnames[i][0] ? pnames[i] : "", params[i], param_const[i]);
 
     // Параметри й локальні скаляри зберігаються у кадрі лінійної пам'яті.
     wasm_temp_base = n;
