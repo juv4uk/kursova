@@ -441,7 +441,7 @@ Ty parse_type() {
         return TY_VOID;
     }
     if (accept("*")) {
-        while (accept("*")) {}
+        if (accept("*")) error("багаторівневі вказівники поки не підтримуються");
         if (base == TY_INT) return TY_INT_PTR;
         if (base == TY_BOOL) return TY_BOOL_PTR;
         if (base == TY_CHAR) return TY_CHAR_PTR;
