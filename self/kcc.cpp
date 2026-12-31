@@ -2496,6 +2496,77 @@ int declare_func(const char* name, Ty ret, int nparams, Ty* params, bool importe
     return f;
 }
 
+// Сталий вираз глобального ініціалізатора: обчислюється під час компіляції,
+// без генерації інструкцій для тіла функції. Ідентифікатори — лише enum
+// або раніше оголошені const-скаляри.
+int parse_global_const_add();
+
+int parse_global_const_primary() {
+    if (accept("(")) {
+        int value = parse_global_const_add();
+        expect(")");
+        return value;
+    }
+    if (cur.kind == NUMBER || cur.kind == CHAR) {
+        int value = cur.value;
+        advance();
+        return value;
+    }
+    if (accept("true")) return 1;
+    if (accept("false")) return 0;
+    if (cur.kind == IDENT) {
+        int e = find_enum_constant(cur.text);
+        if (e >= 0) {
+            int value = enum_constants[e].value;
+            advance();
+            return value;
+        }
+        int g = find_global(cur.text);
+        if (g >= 0 && globals[g].is_const &&
+            !is_pointer(globals[g].ty) && !is_array(globals[g].ty) &&
+            !is_struct(globals[g].ty)) {
+            int value = globals[g].initial;
+            advance();
+            return value;
+        }
+    }
+    error("початкове значення глобальної змінної має бути сталим");
+    return 0;
+}
+
+int parse_global_const_unary() {
+    if (accept("+")) return parse_global_const_unary();
+    if (accept("-")) {
+        unsigned value = static_cast<unsigned>(parse_global_const_unary());
+        return static_cast<int>(0u - value);
+    }
+    if (accept("!")) return parse_global_const_unary() == 0;
+    if (accept("~")) return ~parse_global_const_unary();
+    return parse_global_const_primary();
+}
+
+int parse_global_const_mul() {
+    int value = parse_global_const_unary();
+    while (accept("*")) {
+        unsigned left = static_cast<unsigned>(value);
+        unsigned right = static_cast<unsigned>(parse_global_const_unary());
+        value = static_cast<int>(left * right);
+    }
+    return value;
+}
+
+int parse_global_const_add() {
+    int value = parse_global_const_mul();
+    while (is("+") || is("-")) {
+        bool add = is("+");
+        advance();
+        unsigned left = static_cast<unsigned>(value);
+        unsigned right = static_cast<unsigned>(parse_global_const_mul());
+        value = static_cast<int>(add ? left + right : left - right);
+    }
+    return value;
+}
+
 void parse_global_decl(Ty ty, char* first_name, bool is_const) {
     if (ty == TY_VOID) error("глобальна змінна не може мати тип void");
     if (is_reference(ty)) error("глобальне посилання не підтримується");
@@ -2518,18 +2589,7 @@ void parse_global_decl(Ty ty, char* first_name, bool is_const) {
                 if (!accept("nullptr"))
                     error("початкове значення вказівника має бути nullptr");
             } else {
-                bool negative = accept("-");
-                if (cur.kind == NUMBER || cur.kind == CHAR) {
-                    initial = cur.value;
-                    advance();
-                } else if (accept("true")) {
-                    initial = 1;
-                } else if (accept("false")) {
-                    initial = 0;
-                } else {
-                    error("початкове значення глобальної змінної має бути сталим");
-                }
-                if (negative) initial = -initial;
+                initial = parse_global_const_add();
             }
         }
         if (gty == TY_BOOL) initial = initial != 0;
