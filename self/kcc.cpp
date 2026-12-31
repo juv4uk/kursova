@@ -2646,14 +2646,17 @@ Ty parse_assign() {
                 return l->ty;
             }
             if (!plain) {
-                if (l->ty != TY_INT && l->ty != TY_UINT && l->ty != TY_CHAR)
-                    error("складене присвоєння підтримує лише int, unsigned і char");
+                if (l->ty != TY_INT && l->ty != TY_UINT &&
+                    l->ty != TY_CHAR && l->ty != TY_BOOL)
+                    error("складене присвоєння підтримує лише int, unsigned, char і bool");
                 emit_local_load(l->index, l->ty);
+                if (l->ty == TY_BOOL) convert(TY_BOOL, TY_INT);
             }
             convert(parse_assign(), plain ? l->ty : compound_value_type(operation, l->ty));
             if (!plain) {
                 emit(op);
                 if (l->ty == TY_CHAR) convert(TY_INT, TY_CHAR);
+                if (l->ty == TY_BOOL) convert(TY_INT, TY_BOOL);
             }
             emit_local(OP_LOCAL_SET, value_temp);
             emit_local_address(l->index);
