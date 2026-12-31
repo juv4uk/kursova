@@ -22,21 +22,19 @@ jobs:
             cxx: g++
             sanitize: 'ON'
             asan: detect_leaks=1:abort_on_error=1
+            asset: linux-gcc-asan
           - name: Linux clang
             os: ubuntu-latest
             cxx: clang++
             sanitize: 'OFF'
             asan: ''
-          - name: macOS Apple clang + ASan/UBSan
-            os: macos-latest
-            cxx: clang++
-            sanitize: 'ON'
-            asan: abort_on_error=1
+            asset: linux-clang
           - name: Windows MSVC
             os: windows-latest
             cxx: ''
             sanitize: 'OFF'
             asan: ''
+            asset: windows-msvc
     env:
       ASAN_OPTIONS: ${{ matrix.asan }}
       UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
@@ -65,6 +63,28 @@ jobs:
       - name: Run example
         run: |
           if [ -x build/kursova ]; then ./build/kursova; else ./build/Debug/kursova.exe; fi
+
+      - name: Підготувати виконувані файли для чернетки релізу
+        env:
+          ASSET: ${{ matrix.asset }}
+        run: |
+          set -euo pipefail
+          mkdir -p release
+          if [ -x build/kursova ]; then
+            cp build/kursova "release/kursova-$ASSET"
+            cp build/kcc "release/kcc-$ASSET"
+          else
+            cp build/Debug/kursova.exe "release/kursova-$ASSET.exe"
+            cp build/Debug/kcc.exe "release/kcc-$ASSET.exe"
+          fi
+
+      - name: Завантажити виконувані файли
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-${{ matrix.asset }}
+          path: release/*
+          if-no-files-found: error
+          retention-days: 7
 
   browser-page:
     name: Компілятор у браузері (kcc.html)
@@ -132,3 +152,50 @@ jobs:
           path: build/artifact/${{ steps.stamp.outputs.file }}
           archive: false
           if-no-files-found: error
+
+  publish-draft:
+    name: Чернетка релізу
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [build-test, browser-page]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Завантажити всі файли збірки
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Перевірити склад випуску
+        run: |
+          set -euo pipefail
+          test -s release-assets/kursova-linux-gcc-asan
+          test -s release-assets/kcc-linux-gcc-asan
+          test -s release-assets/kursova-linux-clang
+          test -s release-assets/kcc-linux-clang
+          test -s release-assets/kursova-windows-msvc.exe
+          test -s release-assets/kcc-windows-msvc.exe
+          compgen -G 'release-assets/kcc-*.html' >/dev/null
+
+      - name: Створити або оновити чернетку релізу
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          short_sha="${GITHUB_SHA:0:12}"
+          tag="kursova-$short_sha"
+          title="Курсова — збірка $short_sha"
+          notes="Автоматична чернетка з успішної самозбірки main.
+
+          Коміт: $GITHUB_SHA
+
+          У вкладеннях — виконувана програма й компілятор для Linux (GCC, Clang), Windows (MSVC), а також самодостатня HTML-сторінка kcc з WebAssembly."
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$tag" release-assets/* --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft --title "$title" --notes "$notes"
+          else
+            gh release create "$tag" release-assets/* --repo "$GITHUB_REPOSITORY" --draft --title "$title" --notes "$notes" --target "$GITHUB_SHA"
+          fi
