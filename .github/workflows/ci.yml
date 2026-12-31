@@ -225,7 +225,7 @@ jobs:
           # Рядок ратчета самозбірки з файла цього коміта: його підставляє текст випуску.
           ratchet_line="$(sed -n 's/^line=//p' tests/stage1-self-progress.txt | head -n 1)"
           test -n "$ratchet_line"
-          notes="Автоматична проміжна чернетка збірки main. Це НЕ підтверджена самозбірка: kcc-stage1.wasm зібрано Stage 0, а Stage 1 ще не компілює власний self/kcc.cpp.
+          notes="Автоматична чернетка збірки main. Самозбірка підтверджена: Stage 1 компілює self/kcc.cpp у Stage 2, Stage 2 — у Stage 3, і Stage 2 == Stage 3 байт у байт (CTest self_compile_chain).
 
           Коміт: $GITHUB_SHA
 
