@@ -1,6 +1,5 @@
-// stage1-error: неприпустиме додавання двох вказівників
+// stage1-error: вказівник не можна використовувати як число
 int main() {
-    int* left = nullptr;
-    int* right = nullptr;
-    return left + right;
+    int* value = nullptr;
+    return value + 1;
 }
