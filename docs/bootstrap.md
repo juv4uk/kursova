@@ -310,8 +310,11 @@ Stage 1 доходить до рядка 57 `self/kcc.cpp` — стіна `struc
    `new char[n]`, доступ до елементів, `delete[]` (03e7031).
 6. [x] [Рядкові літерали](https://github.com/juv4uk/kursova/issues/7) —
    `const char*` у даних модуля, однакові — одна копія (крок C6).
-7. [ ] Структура за значенням (`cur = nxt;`) — поточна стіна, рядок 329.
-8. [ ] [Повна самокомпіляція](https://github.com/juv4uk/kursova/issues/1) —
+7. [x] Структура за значенням (`cur = nxt;`) — 187ad76; тернарний `? :` —
+   9184a7a.
+8. [ ] Вкладена структура полем (`Buf code;` у `struct Func`) — поточна стіна,
+   рядок 477; ратчет піднято до 477.
+9. [ ] [Повна самокомпіляція](https://github.com/juv4uk/kursova/issues/1) —
    Stage 1 компілює повний `self/kcc.cpp` у Stage 2; Stage 2 компілює
    його в Stage 3; байти Stage 2 і Stage 3 збігаються.
 
