@@ -1035,7 +1035,10 @@ void emit_runtime_error(int error_code) {
     buf_uleb(*code, static_cast<unsigned>(runtime_error));
 }
 
-void emit_br(int op, int label);
+void emit_br(int op, int label) {
+    emit(op);
+    buf_uleb(*code, static_cast<unsigned>(depth - 1 - label));
+}
 
 void emit_heap_allocate(int byte_count_local, int pointer_local, int kind) {
     int total_local = alloc_temp();
@@ -1236,11 +1239,6 @@ void emit_heap_deallocate(int pointer_local, int kind) {
     emit_local(OP_LOCAL_GET, pointer_local);
     emit_wasm_global_set(FREE_LIST_GLOBAL);
     close_block();
-}
-
-void emit_br(int op, int label) {
-    emit(op);
-    buf_uleb(*code, static_cast<unsigned>(depth - 1 - label));
 }
 
 // Значення на стеку -> bool (0/1), якщо воно ще не bool.
