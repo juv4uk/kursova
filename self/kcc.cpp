@@ -856,6 +856,9 @@ void emit_local_load(int slot, Ty type) {
 void emit_global_get(int index) {
     emit_const(globals[index].address);
     emit_i32_load();
+    // char-глобальна лежить у 4-байтовому слоті, але через char* у неї пишуть
+    // один байт (STORE8): читаємо зі знаковим розширенням, як і локальні.
+    if (globals[index].ty == TY_CHAR) emit(OP_I32_EXTEND8_S);
 }
 
 void open_block(int op, int type) {
@@ -1092,7 +1095,7 @@ int index_address(Ty pointer) {
 Ty index_read(Ty pointer) {
     int address = index_address(pointer);
     emit_local(OP_LOCAL_GET, address);
-    emit_i32_load();
+    emit_field_load(pointer_base_type(pointer));
     return pointer_base_type(pointer);
 }
 
@@ -1265,7 +1268,7 @@ Ty parse_unary() {
         emit_local(OP_LOCAL_SET, address);
         emit_null_check(address);
         emit_local(OP_LOCAL_GET, address);
-        emit_i32_load();
+        emit_field_load(target);
         return target;
     }
     if (accept("-")) {
@@ -1760,8 +1763,7 @@ void parse_expr_stmt() {
             if (target != TY_INT && target != TY_CHAR)
                 error("складене присвоєння через вказівник лише для int або char");
             emit_local(OP_LOCAL_GET, address);
-            emit_i32_load();
-            if (target == TY_CHAR) emit(OP_I32_EXTEND8_S);
+            emit_field_load(target);
         }
         convert(parse_assign(), plain ? target : TY_INT);
         if (!plain) {
@@ -1771,7 +1773,7 @@ void parse_expr_stmt() {
         emit_local(OP_LOCAL_SET, temp);
         emit_local(OP_LOCAL_GET, address);
         emit_local(OP_LOCAL_GET, temp);
-        emit_i32_store();
+        emit_field_store(target);
         return;
     }
     // p[i] = value: індексація на початку інструкції — лише присвоєння.
@@ -1798,8 +1800,7 @@ void parse_expr_stmt() {
                 if (target != TY_INT && target != TY_CHAR)
                     error("складене присвоєння через вказівник лише для int або char");
                 emit_local(OP_LOCAL_GET, address);
-                emit_i32_load();
-                if (target == TY_CHAR) emit(OP_I32_EXTEND8_S);
+                emit_field_load(target);
             }
             convert(parse_assign(), plain ? target : TY_INT);
             if (!plain) {
@@ -1809,7 +1810,7 @@ void parse_expr_stmt() {
             emit_local(OP_LOCAL_SET, temp);
             emit_local(OP_LOCAL_GET, address);
             emit_local(OP_LOCAL_GET, temp);
-            emit_i32_store();
+            emit_field_store(target);
             return;
         }
     }
