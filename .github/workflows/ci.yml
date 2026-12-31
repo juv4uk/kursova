@@ -222,10 +222,10 @@ jobs:
 
           Коміт: $GITHUB_SHA
 
-          У вкладеннях — виконувана програма й компілятор для Linux (GCC, Clang), Windows (MSVC), самодостатня HTML-сторінка kcc, початковий kcc-stage1.wasm, зібраний Stage 0, і SHA256SUMS. Stage 1 має типізовані int*, bool*, char*, nullptr, адресацію скалярів через &, читання й запис через *, кадри локальних значень, арифметику вказівників, іменовані enum, обмежений switch, 32-бітний unsigned, static_cast, побітові операції, const-кваліфіковані типи, struct із полями й доступом через . і ->, індексацію p[i], new[] і delete[]. Посилання T& і const T& (зокрема на структури) вже є. Ратчет самозбірки — Stage 1 приймає self/kcc.cpp до рядка 84; наступна стіна — постфіксний ++ у виразі індексу (b.data[b.len++]), далі поля-масиви в структурах, рядкові літерали й решта конструкцій."
+          У вкладеннях — виконувана програма й компілятор для Linux (GCC, Clang), Windows (MSVC), самодостатня HTML-сторінка kcc, початковий kcc-stage1.wasm, зібраний Stage 0, і SHA256SUMS. Ратчет самозбірки (tests/stage1-self-progress.txt): Stage 1 приймає self/kcc.cpp до рядка ${ratchet_line}. Що Stage 1 уже вміє — у docs/bootstrap.md цього коміта."
           # GITHUB_TOKEN створює реліз для коміта, чий workflow ще чинний на main.
           # Тому застарілий прогін пропускаємо лише тоді, коли .github/workflows/ci.yml
-          # на main інший; якщо файл той самий, чернетка для перевіреного коміта виходить.
+          # на main інший; якщо файл той самий, реліз для перевіреного коміта виходить.
           current_main="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')"
           if [[ "$current_main" != "$GITHUB_SHA" ]]; then
             here="$(gh api "repos/$GITHUB_REPOSITORY/contents/.github/workflows/ci.yml?ref=$GITHUB_SHA" --jq '.sha')"
