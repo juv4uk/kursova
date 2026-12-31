@@ -81,7 +81,7 @@ enum RuntimeError : std::int32_t {
 };
 
 constexpr std::uint32_t kGlobalsStart = 16;
-constexpr std::uint32_t kStackSize = 64 * 1024;
+constexpr std::uint32_t kStackSize = kShadowStackSize;
 constexpr std::int32_t kFuel = 1000000000;  // зворотних переходів циклів на один запуск
 constexpr std::uint32_t kGlobalSp = 0;
 constexpr std::uint32_t kGlobalFuel = 1;
@@ -168,6 +168,8 @@ bool is_address(const Type* t) { return is_pointer(t) || is_nullptr(t); }
 
 // Скільки байтів займає змінна в пам'яті (посилання — адреса, 4 байти).
 std::uint32_t storage_size(const Type* t) { return is_ref(t) ? 4 : size_of(t); }
+std::uint32_t storage_align(const Type* t) { return is_ref(t) ? 4 : align_of(t); }
+std::uint32_t align_up(std::uint32_t x, std::uint32_t a) { return (x + a - 1) / a * a; }
 
 struct MemoryLayout {
     std::unordered_map<const LocalVar*, std::uint32_t> global_addr;
@@ -195,7 +197,13 @@ public:
             case StmtKind::Block:
                 for (const Stmt* c : static_cast<const Block*>(s)->body) stmt(c);
                 break;
-            case StmtKind::VarDecl: expr(static_cast<const VarDecl*>(s)->init); break;
+            case StmtKind::VarDecl: {
+                auto* d = static_cast<const VarDecl*>(s);
+                expr(d->init);
+                for (const InitItem& item : d->items) expr(item.value);
+                add(d->zero_fill);
+                break;
+            }
             case StmtKind::ExprStmt: expr(static_cast<const ExprStmt*>(s)->expr); break;
             case StmtKind::If: {
                 auto* i = static_cast<const If*>(s);
@@ -326,10 +334,9 @@ public:
         // Розкласти змінні: локалі wasm або кадр у пам'яті.
         for (const LocalVar* v : f.locals) {
             if (v->addressed) {
-                std::uint32_t size = storage_size(v->type);
-                frame_size = (frame_size + size - 1) / size * size;
+                frame_size = align_up(frame_size, storage_align(v->type));
                 storage_[v] = Storage{true, false, frame_size};
-                frame_size += size;
+                frame_size += storage_size(v->type);
             } else if (v->is_param) {
                 storage_[v] = Storage{false, false, v->param_index};
             } else {
@@ -346,9 +353,11 @@ public:
             op(OP_I32_SUB);
             local_op(OP_LOCAL_TEE, fp_);
             global_op(OP_GLOBAL_SET, kGlobalSp);
+            // Порівняння зі знаком: великий кадр біля дна стека дає «від'ємну»
+            // адресу (перехід через 0), і беззнакове порівняння її б пропустило.
             local_op(OP_LOCAL_GET, fp_);
             const_i32(static_cast<std::int32_t>(layout_.stack_limit));
-            op(OP_I32_LT_U);
+            op(OP_I32_LT_S);
             runtime_check(kErrStackOverflow);
             for (const LocalVar* v : f.params) {
                 const Storage& s = storage_.at(v);
@@ -839,6 +848,20 @@ private:
             case StmtKind::VarDecl: {
                 auto* d = static_cast<const VarDecl*>(s);
                 const Storage& st = where(d->var);
+                if (is_array(d->var->type)) {
+                    // Масив: спершу нулі (якщо задано не всі елементи), потім явні значення.
+                    if (d->zero_fill) {
+                        var_address(d->var);
+                        const_i32(static_cast<std::int32_t>(size_of(d->var->type)));
+                        call(d->zero_fill);
+                    }
+                    for (const InitItem& item : d->items) {
+                        local_op(OP_LOCAL_GET, fp_);
+                        gen_as(item.value, item.type);
+                        store(item.type, st.index + item.offset);
+                    }
+                    break;
+                }
                 const Type* vt = is_ref(d->var->type) ? d->var->type : d->var->type;
                 if (st.in_memory) local_op(OP_LOCAL_GET, fp_);
                 if (!d->init)
@@ -928,17 +951,23 @@ MemoryLayout lay_out_memory(const Program& program) {
     MemoryLayout m;
     std::uint32_t addr = kGlobalsStart;
     for (const LocalVar* g : program.globals) {
-        std::uint32_t size = storage_size(g->type);
-        addr = (addr + size - 1) / size * size;
+        addr = align_up(addr, storage_align(g->type));
         m.global_addr[g] = addr;
-        addr += size;
+        addr += storage_size(g->type);
     }
     m.globals_end = (addr + 15) / 16 * 16;
     m.data.assign(m.globals_end - kGlobalsStart, 0);
+    auto put = [&](std::uint32_t at, std::uint32_t size, std::int32_t value) {
+        auto v = static_cast<std::uint32_t>(value);
+        for (std::uint32_t i = 0; i < size; ++i) m.data[at + i] = static_cast<std::uint8_t>(v >> (8 * i));
+    };
     for (const LocalVar* g : program.globals) {
         std::uint32_t at = m.global_addr[g] - kGlobalsStart;
-        auto v = static_cast<std::uint32_t>(g->const_init);
-        for (std::uint32_t i = 0; i < storage_size(g->type); ++i) m.data[at + i] = static_cast<std::uint8_t>(v >> (8 * i));
+        if (is_array(g->type)) {
+            for (const InitItem& item : g->global_items) put(at + item.offset, size_of(item.type), item.const_value);
+        } else {
+            put(at, storage_size(g->type), g->const_init);
+        }
     }
     m.stack_limit = m.globals_end;
     m.stack_top = m.globals_end + kStackSize;

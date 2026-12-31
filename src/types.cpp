@@ -2,19 +2,34 @@
 
 namespace kcc {
 
+namespace {
+
+// "[2][3]" для int[2][3]
+std::string dims(const Type* t) {
+    std::string s;
+    for (; is_array(t); t = t->pointee) s += "[" + std::to_string(t->count) + "]";
+    return s;
+}
+
+}  // namespace
+
 std::string type_name(const Type* t) {
     switch (t->kind) {
         case TypeKind::Void: return t->is_const ? "const void" : "void";
         case TypeKind::Int: return t->is_const ? "const int" : "int";
         case TypeKind::Bool: return t->is_const ? "const bool" : "bool";
         case TypeKind::Nullptr: return "std::nullptr_t";
-        case TypeKind::Pointer: return type_name(t->pointee) + (t->is_const ? "* const" : "*");
+        case TypeKind::Pointer:
+            if (is_array(t->pointee))  // int (*)[3]
+                return type_name(array_base(t->pointee)) + (t->is_const ? " (* const)" : " (*)") + dims(t->pointee);
+            return type_name(t->pointee) + (t->is_const ? "* const" : "*");
+        case TypeKind::Array: return type_name(array_base(t)) + dims(t);
         case TypeKind::Reference: return type_name(t->pointee) + "&";
     }
     return "?";
 }
 
-const Type* TypeTable::get(TypeKind kind, const Type* pointee, bool is_const) {
+const Type* TypeTable::get(TypeKind kind, const Type* pointee, bool is_const, std::uint32_t count) {
     if (!pointee && !is_const) {
         switch (kind) {
             case TypeKind::Void: return &kVoid;
@@ -24,15 +39,16 @@ const Type* TypeTable::get(TypeKind kind, const Type* pointee, bool is_const) {
             default: break;
         }
     }
-    auto key = std::make_tuple(static_cast<int>(kind), pointee, is_const);
+    auto key = std::make_tuple(static_cast<int>(kind), pointee, is_const, count);
     auto it = cache_.find(key);
     if (it != cache_.end()) return it->second;
-    const Type* t = arena_.make<Type>(Type{kind, pointee, is_const});
+    const Type* t = arena_.make<Type>(Type{kind, pointee, is_const, count});
     cache_.emplace(key, t);
     return t;
 }
 
 const Type* TypeTable::with_const(const Type* t, bool c) {
+    if (is_array(t)) return array_of(with_const(t->pointee, c), t->count);  // const масиву — це const елементів
     if (t->is_const == c || is_ref(t) || is_nullptr(t)) return t;
     return get(t->kind, t->pointee, c);
 }
@@ -42,5 +58,11 @@ const Type* TypeTable::pointer_to(const Type* pointee, bool is_const) {
 }
 
 const Type* TypeTable::reference_to(const Type* referent) { return get(TypeKind::Reference, referent, false); }
+
+}  // namespace kcc
+
+namespace kcc {
+
+const Type* TypeTable::array_of(const Type* elem, std::uint32_t count) { return get(TypeKind::Array, elem, false, count); }
 
 }  // namespace kcc

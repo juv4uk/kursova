@@ -1,0 +1,2 @@
+// expect-error: масиву посилань не буває
+int main() { int x = 1; int& a[2] = {x, x}; return 0; }

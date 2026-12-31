@@ -38,6 +38,13 @@ private:
     const Type* parse_pointer_suffix(const Type* t);
     const Type* parse_type_id();                          // базовий тип + '*' (без імені, без '&')
     const Type* parse_declarator_type(const Type* base);  // '*'... ['&']
+    // [N][M]... після імені; повертає true, якщо перший розмір порожній: a[]
+    bool parse_array_dims(std::vector<std::uint32_t>& dims);
+    const Type* apply_dims(const Type* elem, const std::vector<std::uint32_t>& dims, std::size_t from, SrcLoc loc);
+    // Тип змінної-масиву разом з ініціалізатором {...} (або без нього).
+    const Type* parse_array_var(const Type* elem, const Token& name, std::vector<InitItem>& items, bool global);
+    std::uint32_t parse_init_list(const Type* elem, std::uint32_t count, std::uint32_t base,
+                                  std::vector<InitItem>& items, bool global, bool braced);
 
     // верхній рівень
     void parse_top_level(std::vector<FuncDecl*>& funcs);
@@ -65,7 +72,9 @@ private:
     Expr* parse_relational();
     Expr* parse_additive();
     Expr* parse_multiplicative();
-    Expr* parse_unary();
+    Expr* parse_unary();           // з перетворенням масиву на вказівник
+    Expr* parse_unary_operand();   // без нього: операнд & і sizeof
+    Expr* parse_sizeof(SrcLoc loc);
     Expr* parse_postfix();
     Expr* parse_primary();
     Expr* parse_new(SrcLoc loc);
@@ -77,6 +86,7 @@ private:
     Expr* make_deref(Expr* ptr, SrcLoc loc, bool from_reference = false);
     Expr* make_addr_of(Expr* lvalue, SrcLoc loc);
     Expr* make_cast(Expr* e, const Type* to);
+    Expr* decay(Expr* e);
     Expr* convert(Expr* e, const Type* to, const char* where);
     Expr* bind_reference(Expr* e, const Type* ref_type, const char* where);
     bool is_lvalue(const Expr* e) const;

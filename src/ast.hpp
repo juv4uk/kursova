@@ -14,6 +14,19 @@
 namespace kcc {
 
 struct FuncDecl;
+struct Expr;
+
+// Тіньовий стек програми (локальні масиви й змінні з узятою адресою).
+inline constexpr std::uint32_t kShadowStackSize = 64 * 1024;
+
+// Один елемент списку ініціалізації масиву {1, 2, 3}: куди класти (зміщення від
+// початку масиву), якого типу елемент і що туди покласти. Пропущені елементи — нулі.
+struct InitItem {
+    std::uint32_t offset;
+    const Type* type;
+    Expr* value;               // для локального масиву
+    std::int32_t const_value;  // для глобального: значення вже пораховане
+};
 
 // Змінна: локальна, параметр або глобальна. Де вона житиме, вирішує генератор:
 // у локалі wasm, якщо її адресу ніхто не бере, інакше — у кадрі на тіньовому
@@ -26,6 +39,9 @@ struct LocalVar {
     bool is_param = false;
     std::uint32_t param_index = 0;
     std::int32_t const_init = 0;  // початкове значення глобальної змінної
+    Span<InitItem> global_items;  // початкові елементи глобального масиву
+    bool has_const_value = false; // const int N = 10; — N годиться для розміру масиву
+    std::int32_t const_value = 0;
     SrcLoc loc;
 };
 
@@ -92,6 +108,7 @@ struct Call : Expr {
 };
 struct AddrOf : Expr {
     Expr* operand;  // lvalue
+    bool decay;     // неявне перетворення масиву на вказівник на перший елемент
 };
 struct Deref : Expr {
     Expr* pointer;
@@ -141,6 +158,9 @@ struct Block : Stmt {
 struct VarDecl : Stmt {
     LocalVar* var;
     Expr* init;  // може бути nullptr; для посилання — адреса
+    // Для масиву: явні елементи; решту масиву спершу заповнює нулями zero_fill.
+    Span<InitItem> items;
+    FuncDecl* zero_fill;  // nullptr, якщо всі елементи задано явно
 };
 struct ExprStmt : Stmt {
     Expr* expr;

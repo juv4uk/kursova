@@ -1,5 +1,6 @@
 #include "parser.hpp"
 
+#include <climits>
 #include <string>
 
 namespace kcc {
@@ -17,6 +18,11 @@ bool is_comparison(Tok op) {
 
 std::string quoted(std::string_view s) { return "'" + std::string(s) + "'"; }
 std::string tq(const Type* t) { return "'" + type_name(t) + "'"; }
+
+bool is_type_keyword(Tok k) { return k == Tok::KwInt || k == Tok::KwBool || k == Tok::KwVoid || k == Tok::KwConst; }
+
+// Найбільший масив, який компілятор погодиться розкласти.
+constexpr std::uint64_t kMaxArrayBytes = 16u * 1024 * 1024;
 
 }  // namespace
 
@@ -68,10 +74,7 @@ FuncDecl* Parser::runtime_func(const char* name, SrcLoc loc) {
 
 // ---------------------------------------------------------------- типи
 
-bool Parser::at_type() const {
-    Tok k = peek().kind;
-    return k == Tok::KwInt || k == Tok::KwBool || k == Tok::KwVoid || k == Tok::KwConst;
-}
+bool Parser::at_type() const { return is_type_keyword(peek().kind); }
 
 const Type* Parser::parse_base_type() {
     bool c = match(Tok::KwConst);
@@ -108,6 +111,105 @@ const Type* Parser::parse_declarator_type(const Type* base) {
         if (check(Tok::Amp) || check(Tok::Star)) error_at(peek().loc, "посилання на посилання чи вказівник на посилання не буває");
     }
     return t;
+}
+
+// ---------------------------------------------------------------- масиви
+
+bool Parser::parse_array_dims(std::vector<std::uint32_t>& dims) {
+    bool unsized = false;
+    while (check(Tok::LBracket)) {
+        SrcLoc loc = advance().loc;
+        if (check(Tok::RBracket)) {
+            if (!dims.empty()) error_at(loc, "розмір можна пропустити лише в першому вимірі: a[][3]");
+            advance();
+            unsized = true;
+            dims.push_back(0);
+            continue;
+        }
+        Expr* e = parse_conditional();
+        require_value(e);
+        if (!is_arith(types_.unqualified(e->type))) error_at(e->loc, "розмір масиву має бути цілим, а маємо " + tq(e->type));
+        auto c = eval_const(e);
+        if (!c) error_at(e->loc, "розмір масиву має бути сталим виразом: число або const int");
+        if (*c <= 0) error_at(e->loc, "розмір масиву має бути додатним, а маємо " + std::to_string(*c));
+        dims.push_back(static_cast<std::uint32_t>(*c));
+        expect(Tok::RBracket, "після розміру масиву");
+    }
+    return unsized;
+}
+
+// int a[2][3]: dims = {2, 3}; тип будуємо зсередини: int -> int[3] -> int[2][3].
+const Type* Parser::apply_dims(const Type* elem, const std::vector<std::uint32_t>& dims, std::size_t from, SrcLoc loc) {
+    const Type* t = elem;
+    for (std::size_t i = dims.size(); i-- > from;) {
+        if (static_cast<std::uint64_t>(dims[i]) * size_of(t) > kMaxArrayBytes) error_at(loc, "масив завеликий (понад 16 МіБ)");
+        t = types_.array_of(t, dims[i]);
+    }
+    return t;
+}
+
+const Type* Parser::parse_array_var(const Type* elem, const Token& name, std::vector<InitItem>& items, bool global) {
+    std::vector<std::uint32_t> dims;
+    bool unsized = parse_array_dims(dims);
+    if (is_ref(elem)) error_at(name.loc, "масиву посилань не буває");
+    if (is_void(elem)) error_at(name.loc, "масиву void не буває");
+    bool has_init = false;
+    std::uint32_t n = 0;
+    if (match(Tok::Assign) && !check(Tok::LBrace))
+        error_at(peek().loc, "масив ініціалізується списком {...}; скопіювати масив присвоєнням не можна");
+    if (match(Tok::LBrace)) {
+        has_init = true;
+        const Type* row = apply_dims(elem, dims, 1, name.loc);
+        n = parse_init_list(row, unsized ? 0 : dims[0], 0, items, global, /*braced=*/true);
+    }
+    if (unsized) {
+        if (!has_init) error_at(name.loc, "розмір масиву " + quoted(name.text) + " не задано: напиши [N] або дай список {...}");
+        if (n == 0) error_at(name.loc, "масиву нульового розміру не буває");
+        dims[0] = n;
+    }
+    if (elem->is_const && !has_init) error_at(name.loc, "const-масив " + quoted(name.text) + " має бути ініціалізований");
+    return apply_dims(elem, dims, 0, name.loc);
+}
+
+// Список {...} для count елементів типу elem (count == 0 — розмір рахуємо).
+// Вкладені масиви можна писати з дужками {{1, 2}, {3, 4}} або без них {1, 2, 3, 4},
+// як у C++. braced: ми вже з'їли '{' і маємо дійти до '}'.
+std::uint32_t Parser::parse_init_list(const Type* elem, std::uint32_t count, std::uint32_t base,
+                                      std::vector<InitItem>& items, bool global, bool braced) {
+    auto add = [&](std::uint32_t offset) {
+        Expr* v = parse_assign();
+        require_value(v);
+        const Type* et = types_.unqualified(elem);
+        v = convert(v, et, "в ініціалізаторі масиву");
+        InitItem item{offset, et, v, 0};
+        if (global) {
+            auto c = eval_const(v);
+            if (!c) error_at(v->loc, "глобальний масив приймає лише сталі значення (числа, true/false, nullptr)");
+            item.const_value = is_bool(et) ? (*c != 0) : *c;
+        }
+        items.push_back(item);
+    };
+    std::uint32_t i = 0;
+    for (;;) {
+        if (check(Tok::RBrace)) break;
+        if (count && i >= count)
+            error_at(peek().loc, "забагато ініціалізаторів: у масиві " + std::to_string(count) + " елемент(и)");
+        std::uint32_t offset = base + i * size_of(elem);
+        if (is_array(elem)) {
+            bool inner = match(Tok::LBrace);
+            parse_init_list(elem->pointee, elem->count, offset, items, global, inner);
+        } else if (match(Tok::LBrace)) {  // {5} або {} для одного елемента
+            if (!check(Tok::RBrace)) add(offset);
+            expect(Tok::RBrace, "після значення елемента");
+        } else {
+            add(offset);
+        }
+        ++i;
+        if (!braced && i == count) break;  // вкладений масив без дужок заповнено; кома — зовнішньому
+        if (!match(Tok::Comma)) break;
+    }
+    if (braced) expect(Tok::RBrace, "в кінці списку ініціалізації");
+    return i;
 }
 
 // ---------------------------------------------------------------- верхній рівень
@@ -175,6 +277,12 @@ void Parser::parse_function(const Type* ret, const Token& name, bool extern_c, s
             if (is_void(pt)) error_at(ploc, "параметр не може мати тип void");
             std::string_view pname;
             if (check(Tok::Ident)) pname = advance().text;
+            if (check(Tok::LBracket)) {  // int a[] і int a[N] у параметрі — це int*, як у C++
+                std::vector<std::uint32_t> dims;
+                parse_array_dims(dims);
+                if (is_ref(pt)) error_at(ploc, "масиву посилань не буває");
+                pt = types_.pointer_to(apply_dims(pt, dims, 1, ploc));
+            }
             params.push_back(ParamInfo{pt, pname, ploc});
         } while (match(Tok::Comma));
     }
@@ -232,6 +340,45 @@ std::optional<std::int32_t> Parser::eval_const(const Expr* e) const {
         case ExprKind::BoolLit: return static_cast<const BoolLit*>(e)->value ? 1 : 0;
         case ExprKind::NullLit: return 0;
         case ExprKind::Cast: return eval_const(static_cast<const Cast*>(e)->operand);
+        case ExprKind::Var: {
+            const LocalVar* v = static_cast<const VarRef*>(e)->var;
+            if (v->has_const_value) return v->const_value;
+            return std::nullopt;
+        }
+        case ExprKind::Binary: {
+            auto* b = static_cast<const Binary*>(e);
+            auto l = eval_const(b->lhs), r = eval_const(b->rhs);
+            if (!l || !r) return std::nullopt;
+            auto ul = static_cast<std::uint32_t>(*l), ur = static_cast<std::uint32_t>(*r);
+            switch (b->op) {
+                case Tok::Plus: return static_cast<std::int32_t>(ul + ur);
+                case Tok::Minus: return static_cast<std::int32_t>(ul - ur);
+                case Tok::Star: return static_cast<std::int32_t>(ul * ur);
+                case Tok::Slash:
+                case Tok::Percent:
+                    if (*r == 0 || (*l == INT_MIN && *r == -1)) return std::nullopt;
+                    return b->op == Tok::Slash ? *l / *r : *l % *r;
+                case Tok::Eq: return static_cast<std::int32_t>(*l == *r);
+                case Tok::Ne: return static_cast<std::int32_t>(*l != *r);
+                case Tok::Lt: return static_cast<std::int32_t>(*l < *r);
+                case Tok::Le: return static_cast<std::int32_t>(*l <= *r);
+                case Tok::Gt: return static_cast<std::int32_t>(*l > *r);
+                case Tok::Ge: return static_cast<std::int32_t>(*l >= *r);
+                default: return std::nullopt;
+            }
+        }
+        case ExprKind::Logical: {
+            auto* b = static_cast<const Logical*>(e);
+            auto l = eval_const(b->lhs), r = eval_const(b->rhs);
+            if (!l || !r) return std::nullopt;
+            return static_cast<std::int32_t>(b->op == Tok::AndAnd ? (*l && *r) : (*l || *r));
+        }
+        case ExprKind::Conditional: {
+            auto* c = static_cast<const Conditional*>(e);
+            auto cond = eval_const(c->cond);
+            if (!cond) return std::nullopt;
+            return eval_const(*cond ? c->then_value : c->else_value);
+        }
         case ExprKind::Unary: {
             auto* u = static_cast<const Unary*>(e);
             auto v = eval_const(u->operand);
@@ -248,19 +395,29 @@ void Parser::parse_globals(const Type* base, const Type* first_type, const Token
     const Type* t = first_type;
     const Token* name = &first_name;
     for (;;) {
-        if (is_void(t)) error_at(name->loc, "змінна не може мати тип void");
-        if (is_ref(t)) error_at(name->loc, "глобальні посилання ще не підтримуються");
         LocalVar* v = arena_.make<LocalVar>();
         v->name = name->text;
         v->type = t;
         v->loc = name->loc;
         v->is_global = true;
         v->addressed = true;
-        if (match(Tok::Assign)) {
+        if (check(Tok::LBracket)) {
+            std::vector<InitItem> items;
+            v->type = parse_array_var(t, *name, items, /*global=*/true);
+            v->global_items = arena_.copy_array(items);
+        } else if (is_void(t)) {
+            error_at(name->loc, "змінна не може мати тип void");
+        } else if (is_ref(t)) {
+            error_at(name->loc, "глобальні посилання ще не підтримуються");
+        } else if (match(Tok::Assign)) {
             Expr* init = convert(parse_assign(), types_.unqualified(t), "у початковому значенні");
             auto c = eval_const(init);
             if (!c) error_at(init->loc, "глобальна змінна приймає лише сталий вираз (число, true/false, nullptr)");
             v->const_init = is_bool(t) ? (*c != 0) : *c;
+            if (t->is_const) {  // const int N = 8; — годиться для розміру масиву
+                v->has_const_value = true;
+                v->const_value = v->const_init;
+            }
         } else if (t->is_const) {
             error_at(name->loc, "const-змінна " + quoted(name->text) + " має бути ініціалізована");
         }
@@ -347,11 +504,27 @@ Stmt* Parser::parse_var_decl() {
     do {
         const Type* type = parse_declarator_type(base);
         const Token& name = expect(Tok::Ident, "(ім'я змінної)");
-        if (is_void(type)) error_at(name.loc, "змінна не може мати тип void");
         VarDecl* d = node<VarDecl>();
         d->kind = StmtKind::VarDecl;
         d->loc = name.loc;
         d->init = nullptr;
+        if (check(Tok::LBracket)) {
+            // Масив живе в кадрі на тіньовому стеку. Неявні елементи — нулі.
+            std::vector<InitItem> items;
+            type = parse_array_var(type, name, items, /*global=*/false);
+            if (size_of(type) > kShadowStackSize)
+                error_at(name.loc, "масив " + quoted(name.text) + " (" + std::to_string(size_of(type)) +
+                                       " Б) не влазить у стек на 64 КіБ: зроби його глобальним або виділи через new[]");
+            d->items = arena_.copy_array(items);
+            if (items.size() < size_of(type) / size_of(array_base(type))) d->zero_fill = runtime_func("__kcc_zero", name.loc);
+            d->var = new_local(name.text, type, name.loc);
+            d->var->addressed = true;
+            if (!syms_.declare_var(name.text, d->var))
+                error_at(name.loc, quoted(name.text) + " вже оголошено в цій області");
+            decls.push_back(d);
+            continue;
+        }
+        if (is_void(type)) error_at(name.loc, "змінна не може мати тип void");
         if (match(Tok::Assign)) {
             Expr* init = parse_assign();
             require_value(init);
@@ -364,6 +537,12 @@ Stmt* Parser::parse_var_decl() {
         }
         // Ім'я видно одразу після свого декларатора, як у C++.
         d->var = new_local(name.text, type, name.loc);
+        if (d->init && type->is_const && is_arith(types_.unqualified(type))) {
+            if (auto c = eval_const(d->init)) {  // const int n = 8; int a[n];
+                d->var->has_const_value = true;
+                d->var->const_value = is_bool(type) ? (*c != 0) : *c;
+            }
+        }
         if (!syms_.declare_var(name.text, d->var))
             error_at(name.loc, quoted(name.text) + " вже оголошено в цій області");
         decls.push_back(d);
@@ -486,6 +665,8 @@ bool Parser::is_lvalue(const Expr* e) const {
 }
 
 void Parser::require_lvalue(const Expr* e, const char* what) const {
+    if (is_array(e->type) || (e->kind == ExprKind::AddrOf && static_cast<const AddrOf*>(e)->decay))
+        error_at(e->loc, std::string(what) + ": масив не можна присвоїти чи змінити цілим, лише його елементи");
     if (!is_lvalue(e)) error_at(e->loc, std::string(what) + " потребує змінної або *вказівника (lvalue)");
 }
 
@@ -513,6 +694,19 @@ Expr* Parser::make_cast(Expr* e, const Type* to) {
     return c;
 }
 
+// Масив у виразі стає вказівником на свій перший елемент (крім sizeof і &).
+Expr* Parser::decay(Expr* e) {
+    if (!is_array(e->type)) return e;
+    if (e->kind == ExprKind::Var) static_cast<VarRef*>(e)->var->addressed = true;
+    AddrOf* a = node<AddrOf>();
+    a->kind = ExprKind::AddrOf;
+    a->type = types_.pointer_to(e->type->pointee);
+    a->loc = e->loc;
+    a->operand = e;
+    a->decay = true;
+    return a;
+}
+
 // Неявне перетворення для ініціалізації, присвоєння, аргументу, return.
 Expr* Parser::convert(Expr* e, const Type* to, const char* where) {
     require_value(e);
@@ -536,7 +730,9 @@ Expr* Parser::convert(Expr* e, const Type* to, const char* where) {
             // T* -> const T*: можна додати const до того, на що вказуємо, але не зняти.
             const Type* fp = from->pointee;
             const Type* tp = to->pointee;
-            if (types_.unqualified(fp) == types_.unqualified(tp) && (!fp->is_const || tp->is_const))
+            // У масиву const сидить у елементі: const int (*)[3] не стає int (*)[3].
+            bool fc = array_base(fp)->is_const, tc = array_base(tp)->is_const;
+            if (types_.unqualified(fp) == types_.unqualified(tp) && (!fc || tc))
                 return make_cast(e, to);
         }
         if (is_int(from) && e->kind == ExprKind::IntLit && static_cast<IntLit*>(e)->value == 0)
@@ -819,7 +1015,35 @@ Expr* Parser::parse_multiplicative() {
     return e;
 }
 
-Expr* Parser::parse_unary() {
+Expr* Parser::parse_unary() { return decay(parse_unary_operand()); }
+
+// sizeof(T), sizeof(T[N]), sizeof(x), sizeof x. Вираз не обчислюється, береться лише тип.
+Expr* Parser::parse_sizeof(SrcLoc loc) {
+    const Type* ty = nullptr;
+    if (check(Tok::LParen) && is_type_keyword(peek(1).kind)) {
+        advance();
+        ty = parse_declarator_type(parse_base_type());
+        if (check(Tok::LBracket)) {
+            std::vector<std::uint32_t> dims;
+            if (parse_array_dims(dims)) error_at(loc, "у sizeof(T[]) треба вказати розмір");
+            if (is_ref(ty) || is_void(ty)) error_at(loc, "масиву з елементами " + tq(ty) + " не буває");
+            ty = apply_dims(ty, dims, 0, loc);
+        }
+        expect(Tok::RParen, "після типу в sizeof");
+    } else {
+        ty = parse_unary_operand()->type;
+    }
+    if (is_ref(ty)) ty = ty->pointee;
+    if (is_void(ty)) error_at(loc, "sizeof(void) не буває");
+    IntLit* e = node<IntLit>();
+    e->kind = ExprKind::IntLit;
+    e->type = &kInt;
+    e->loc = loc;
+    e->value = static_cast<std::int32_t>(size_of(ty));
+    return e;
+}
+
+Expr* Parser::parse_unary_operand() {
     const Token& t = peek();
     switch (t.kind) {
         case Tok::Plus:
@@ -862,26 +1086,12 @@ Expr* Parser::parse_unary() {
         }
         case Tok::Amp: {
             advance();
-            Expr* operand = parse_unary();
-            require_lvalue(operand, "взяття адреси &");
+            Expr* operand = parse_unary_operand();  // &a для масиву — вказівник на весь масив
+            if (!is_array(operand->type)) require_lvalue(operand, "взяття адреси &");
             return make_addr_of(operand, t.loc);
         }
         case Tok::KwNew: advance(); return parse_new(t.loc);
-        case Tok::KwSizeof: {
-            advance();
-            expect(Tok::LParen, "після sizeof");
-            if (!at_type()) error_at(peek().loc, "sizeof поки приймає лише тип: sizeof(int*)");
-            const Type* ty = parse_declarator_type(parse_base_type());
-            expect(Tok::RParen, "після типу в sizeof");
-            if (is_ref(ty)) ty = ty->pointee;
-            if (is_void(ty)) error_at(t.loc, "sizeof(void) не буває");
-            IntLit* e = node<IntLit>();
-            e->kind = ExprKind::IntLit;
-            e->type = &kInt;
-            e->loc = t.loc;
-            e->value = static_cast<std::int32_t>(size_of(ty));
-            return e;
-        }
+        case Tok::KwSizeof: advance(); return parse_sizeof(t.loc);
         default: return parse_postfix();
     }
 }
@@ -924,10 +1134,11 @@ Expr* Parser::parse_postfix() {
     for (;;) {
         if (check(Tok::LBracket)) {
             SrcLoc loc = advance().loc;
+            e = decay(e);
             Expr* index = parse_expr();
             expect(Tok::RBracket, "після індексу");
             require_value(e);
-            if (!is_pointer(e->type)) error_at(loc, "індексувати можна лише вказівник, а маємо " + tq(e->type));
+            if (!is_pointer(e->type)) error_at(loc, "індексувати можна лише масив або вказівник, а маємо " + tq(e->type));
             if (!is_arith(index->type)) error_at(loc, "індекс має бути цілим, а маємо " + tq(index->type));
             e = make_deref(make_binary(Tok::Plus, e, index, loc), loc);  // p[i] == *(p + i)
         } else if (check(Tok::PlusPlus) || check(Tok::MinusMinus)) {
@@ -1019,6 +1230,8 @@ Expr* Parser::parse_primary() {
         case Tok::LParen: {
             Expr* e = parse_expr();
             expect(Tok::RParen, "після виразу в дужках");
+            // (a) — це все ще масив: sizeof((a)) рахує весь масив, а не вказівник.
+            if (e->kind == ExprKind::AddrOf && static_cast<AddrOf*>(e)->decay) return static_cast<AddrOf*>(e)->operand;
             return e;
         }
         case Tok::Ident: {

@@ -91,8 +91,10 @@ void __kcc_delete(int* p, int kind) {
 }
 
 void __kcc_zero(int* p, int bytes) {
-    bool* b = reinterpret_cast<bool*>(p);
-    for (int i = 0; i < bytes; ++i) b[i] = false;
+    int words = bytes / 4;
+    for (int i = 0; i < words; ++i) p[i] = 0;
+    bool* b = reinterpret_cast<bool*>(p + words);
+    for (int i = 0; i < bytes % 4; ++i) b[i] = false;
 }
 
 int __kcc_heap_live_blocks() { return __kcc_live_blocks; }
