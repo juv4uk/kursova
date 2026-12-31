@@ -1386,6 +1386,61 @@ Ty parse_member() {
         if (!is(".") && !is("->")) break;
     }
     if (is_struct(cur_ty)) error("структура за значенням поки не підтримується");
+    // b.len++ / b.len--: поле-скаляр на адресі, яку вже дала ланцюжок полів.
+    if (is("++") || is("--")) {
+        if (base_const) error("не можна змінювати поле const-структури");
+        bool inc = is("++");
+        advance();
+        int field_addr = alloc_temp();
+        emit_local(OP_LOCAL_SET, field_addr);
+        int old_value = alloc_temp();
+        emit_local(OP_LOCAL_GET, field_addr);
+        emit_field_load(cur_ty);
+        emit_local(OP_LOCAL_SET, old_value);
+        emit_local(OP_LOCAL_GET, field_addr);
+        emit_local(OP_LOCAL_GET, old_value);
+        emit_const(1);
+        emit(inc ? OP_I32_ADD : OP_I32_SUB);
+        if (cur_ty == TY_CHAR) convert(TY_INT, TY_CHAR);
+        emit_field_store(cur_ty);
+        emit_local(OP_LOCAL_GET, old_value);
+        return cur_ty;
+    }
+    // b.data[i] = v і читання b.data[i]: поле-вказівник індексується так само.
+    if (is("[") && is_pointer(cur_ty)) {
+        emit_field_load(cur_ty);
+        int address = index_address(cur_ty);
+        Ty target = pointer_base_type(cur_ty);
+        if (at_assign_op(cur)) {
+            if (base_const) error("не можна змінювати поле const-структури");
+            char operation[MAX_TEXT];
+            copy_str(operation, cur.text, MAX_TEXT);
+            bool plain = same(operation, "=");
+            int op = compound_op(operation, target);
+            advance();
+            if (!plain) {
+                if (target != TY_INT && target != TY_UINT && target != TY_CHAR)
+                    error("складене присвоєння підтримує лише int, unsigned і char");
+                emit_local(OP_LOCAL_GET, address);
+                emit_field_load(target);
+            }
+            convert(parse_assign(), plain ? target : compound_value_type(operation, target));
+            if (!plain) {
+                emit(op);
+                if (target == TY_CHAR) convert(TY_INT, TY_CHAR);
+            }
+            int value_temp = alloc_temp();
+            emit_local(OP_LOCAL_SET, value_temp);
+            emit_local(OP_LOCAL_GET, address);
+            emit_local(OP_LOCAL_GET, value_temp);
+            emit_field_store(target);
+            emit_local(OP_LOCAL_GET, value_temp);
+            return target;
+        }
+        emit_local(OP_LOCAL_GET, address);
+        emit_field_load(target);
+        return target;
+    }
     if (at_assign_op(cur)) {
         if (base_const) error("не можна змінювати поле const-структури");
         char operation[MAX_TEXT];
