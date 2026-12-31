@@ -1050,6 +1050,8 @@ void emit_heap_allocate() {
     int header_local = alloc_temp();
     int next_local = alloc_temp();
     int block_size_local = alloc_temp();
+    int tail_header_local = alloc_temp();
+    int tail_size_local = alloc_temp();
     int new_top_local = alloc_temp();
     int found_local = alloc_temp();
 
@@ -1109,6 +1111,47 @@ void emit_heap_allocate() {
     emit(OP_ELSE);
     emit_local(OP_LOCAL_GET, prev_local);
     emit_local(OP_LOCAL_GET, next_local);
+    emit_i32_store();
+    close_block();
+
+    // Якщо залишок щонайменше 16 байтів, відокремити його у вільний блок.
+    emit_local(OP_LOCAL_GET, block_size_local);
+    emit_local(OP_LOCAL_GET, total_local);
+    emit(OP_I32_SUB);
+    emit_local(OP_LOCAL_SET, tail_size_local);
+    emit_local(OP_LOCAL_GET, tail_size_local);
+    emit_const(16);
+    emit(OP_I32_GE_U);
+    open_block(OP_IF, BLOCK_EMPTY);
+
+    emit_local(OP_LOCAL_GET, header_local);
+    emit_local(OP_LOCAL_GET, total_local);
+    emit(OP_I32_ADD);
+    emit_local(OP_LOCAL_SET, tail_header_local);
+
+    emit_local(OP_LOCAL_GET, tail_header_local);
+    emit_local(OP_LOCAL_GET, tail_size_local);
+    emit_i32_store();
+
+    emit_local(OP_LOCAL_GET, tail_header_local);
+    emit_const(4);
+    emit(OP_I32_ADD);
+    emit_const(HEAP_FREE_TAG);
+    emit_i32_store();
+
+    emit_local(OP_LOCAL_GET, tail_header_local);
+    emit_const(8);
+    emit(OP_I32_ADD);
+    emit_wasm_global_get(FREE_LIST_GLOBAL);
+    emit_i32_store();
+
+    emit_local(OP_LOCAL_GET, tail_header_local);
+    emit_const(8);
+    emit(OP_I32_ADD);
+    emit_wasm_global_set(FREE_LIST_GLOBAL);
+
+    emit_local(OP_LOCAL_GET, header_local);
+    emit_local(OP_LOCAL_GET, total_local);
     emit_i32_store();
     close_block();
 
