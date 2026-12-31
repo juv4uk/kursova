@@ -603,16 +603,18 @@ const int MAX_SWITCH_CASES = 64;
 // Глобальні дані лежать у лінійній пам'яті від адреси 4; стек росте вниз і
 // не заходить нижче STACK_MIN_ADDRESS. Структури в глобальних змінних
 // займають свій розмір, тож межа - стала, а не 4 + nglobals * 4.
-const int GLOBAL_DATA_MAX = 4096;
+const int GLOBAL_DATA_MAX = 262144;
 int global_bytes = 0;
 char gdata[GLOBAL_DATA_MAX];
 // Рядкові літерали: унікальні байти лежать у пулі, у модулі вони йдуть
 // окремим сегментом даних за адресою STR_BASE — вище глобальних, нижче
 // резерву стека. Однакові літерали ділять одну копію, як у Stage 0.
 const int STR_BASE = 4 + GLOBAL_DATA_MAX;
-const int STR_POOL_MAX = 8192;
-const int MAX_STRINGS = 256;
+const int STR_POOL_MAX = 32768;
+const int MAX_STRINGS = 512;
 const int STACK_MIN_ADDRESS = STR_BASE + STR_POOL_MAX;
+const int MEMORY_PAGES = 64;
+const int STACK_TOP = MEMORY_PAGES * 65536;
 char str_pool[STR_POOL_MAX];
 int str_pool_len = 0;
 int str_off[MAX_STRINGS];
@@ -2852,21 +2854,21 @@ void write_module() {
     for (int i = nimports; i < nfuncs; ++i) buf_uleb(sec, static_cast<unsigned>(funcs[i].type));
     buf_section(out, 3, sec);
 
-    // 5: пам'ять — одна сторінка (64 КіБ), на майбутнє
+    // 5: пам'ять — 64 сторінки (4 МіБ): дані й рядки знизу, стек згори, купа між.
     sec.len = 0;
     buf_uleb(sec, 1u);
     buf_byte(sec, 0x00);
-    buf_uleb(sec, 1u);
+    buf_uleb(sec, MEMORY_PAGES);
     buf_section(out, 5, sec);
 
-    // 6: верхівка стека (росте вниз від 65536) і початок купи new (росте вгору
-    // від даних; дані закінчуються на 4 + nglobals * 4).
+    // 6: верхівка стека (росте вниз від STACK_TOP) і початок купи new (росте
+    // вгору від даних і рядків).
     sec.len = 0;
     buf_uleb(sec, 2u);
     buf_byte(sec, 0x7f);
     buf_byte(sec, 0x01);
     buf_byte(sec, 0x41);
-    buf_sleb(sec, 65536);
+    buf_sleb(sec, STACK_TOP);
     buf_byte(sec, 0x0b);
     buf_byte(sec, 0x7f);
     buf_byte(sec, 0x01);
