@@ -361,7 +361,7 @@ enum Ty {
     // Номери структур (TY_STRUCT_BASE..TY_STRUCT_PTR_BASE+MAX_STRUCTS-1) лежать
     // поза перелічувачами, тож межа тримає весь діапазон у межах enum: інакше
     // читання такого Ty — невизначена поведінка в C++ (ловить UBSan).
-    TY_LIMIT = 255
+    TY_LIMIT = 600
 };
 
 // Структура - це Ty з індексом у таблиці structs; вказівник на структуру -
@@ -370,11 +370,12 @@ const int TY_STRUCT_BASE = 100;
 const int TY_STRUCT_PTR_BASE = 200;
 const int TY_STRUCT_REF_BASE = 300;        // T& для структури
 const int TY_CONST_STRUCT_REF_BASE = 400;  // const T& для структури
+const int TY_ARRAY_BASE = 500;             // масиви (елемент і кількість)
 
 bool is_struct(Ty t) { return t >= TY_STRUCT_BASE && t < TY_STRUCT_PTR_BASE; }
 bool is_struct_ptr(Ty t) { return t >= TY_STRUCT_PTR_BASE && t < TY_STRUCT_REF_BASE; }
 bool is_struct_ref(Ty t) { return t >= TY_STRUCT_REF_BASE && t < TY_CONST_STRUCT_REF_BASE; }
-bool is_const_struct_ref(Ty t) { return t >= TY_CONST_STRUCT_REF_BASE; }
+bool is_const_struct_ref(Ty t) { return t >= TY_CONST_STRUCT_REF_BASE && t < TY_ARRAY_BASE; }
 
 Ty struct_ptr_ty(int i);
 int struct_index(Ty t);
@@ -524,6 +525,33 @@ int find_struct(const char* name) {
     return -1;
 }
 
+// Масив - теж Ty з індексом у таблиці arrays (як структури): елемент і
+// кількість. Розмір - count * sizeof(elem), вирівнювання - від елемента.
+const int MAX_ARRAYS = 64;
+
+struct ArrayType {
+    Ty elem;
+    int count;
+};
+
+ArrayType array_types[MAX_ARRAYS];
+int narrays = 0;
+
+bool is_array(Ty t) { return t >= TY_ARRAY_BASE; }
+int array_index(Ty t) { return static_cast<int>(t) - TY_ARRAY_BASE; }
+Ty array_elem(Ty t) { return array_types[array_index(t)].elem; }
+int array_count(Ty t) { return array_types[array_index(t)].count; }
+
+Ty array_ty(Ty elem, int count) {
+    for (int i = 0; i < narrays; ++i)
+        if (array_types[i].elem == elem && array_types[i].count == count)
+            return static_cast<Ty>(TY_ARRAY_BASE + i);
+    if (narrays == MAX_ARRAYS) error("забагато типів масивів");
+    array_types[narrays].elem = elem;
+    array_types[narrays].count = count;
+    return static_cast<Ty>(TY_ARRAY_BASE + narrays++);
+}
+
 Ty struct_ty(int i) { return static_cast<Ty>(TY_STRUCT_BASE + i); }
 Ty struct_ptr_ty(int i) { return static_cast<Ty>(TY_STRUCT_PTR_BASE + i); }
 
@@ -535,6 +563,7 @@ int struct_index(Ty t) {
 // Розмір і вирівнювання як у Stage 0 (src/types.hpp): int і вказівник - 4,
 // bool і char - 1, структура - свої size/align.
 int size_of(Ty t) {
+    if (is_array(t)) return array_count(t) * size_of(array_elem(t));
     if (is_struct(t)) return structs[struct_index(t)].size;
     if (is_struct_ptr(t)) return 4;
     if (t == TY_BOOL || t == TY_CHAR) return 1;
@@ -542,6 +571,7 @@ int size_of(Ty t) {
 }
 
 int align_of(Ty t) {
+    if (is_array(t)) return align_of(array_elem(t));
     if (is_struct(t)) return structs[struct_index(t)].align;
     if (is_struct_ptr(t)) return 4;
     if (t == TY_BOOL || t == TY_CHAR) return 1;
@@ -1099,6 +1129,50 @@ Ty index_read(Ty pointer) {
     return pointer_base_type(pointer);
 }
 
+// Адреса елемента масиву для присвоєння: без null-перевірки, з масштабом.
+int index_address_array(Ty aty) {
+    expect("[");
+    Ty index = parse_assign();
+    expect("]");
+    convert(index, TY_INT);
+    int esize = size_of(array_elem(aty));
+    if (esize != 1) {
+        emit_const(esize);
+        emit(OP_I32_MUL);
+    }
+    emit(OP_I32_ADD);
+    int address = alloc_temp();
+    emit_local(OP_LOCAL_SET, address);
+    return address;
+}
+
+// a[i] для масиву: адреса масиву вже на стеку, cur - '['. Елемент-масив
+// (двовимірний) дає адресу рядка; елемент-структура поки відмова.
+Ty array_index_expr(Ty aty) {
+    Ty elem = array_elem(aty);
+    int esize = size_of(elem);
+    expect("[");
+    Ty index = parse_assign();
+    expect("]");
+    convert(index, TY_INT);
+    if (esize != 1) {
+        emit_const(esize);
+        emit(OP_I32_MUL);
+    }
+    emit(OP_I32_ADD);
+    int address = alloc_temp();
+    emit_local(OP_LOCAL_SET, address);
+    if (is_array(elem)) {
+        emit_local(OP_LOCAL_GET, address);
+        if (is("[")) return array_index_expr(elem);
+        return make_pointer_type(array_elem(elem), false);
+    }
+    if (is_struct(elem)) error("елемент-структура масиву поки не підтримується");
+    emit_local(OP_LOCAL_GET, address);
+    emit_field_load(elem);
+    return elem;
+}
+
 Ty parse_primary() {
     if (cur.kind == NUMBER || cur.kind == CHAR) {
         bool is_unsigned = cur.kind == NUMBER && cur.unsigned_literal;
@@ -1158,6 +1232,11 @@ Ty parse_primary() {
                 if (target == TY_CHAR) emit(OP_I32_EXTEND8_S);
                 return target;
             }
+            if (is_array(l->ty)) {
+                emit_local_address(l->index);
+                if (is("[")) return array_index_expr(l->ty);
+                return make_pointer_type(array_elem(l->ty), false);
+            }
             emit_local_load(l->index, l->ty);
             if (is("[") && is_pointer(l->ty)) return index_read(l->ty);
             return l->ty;
@@ -1169,6 +1248,11 @@ Ty parse_primary() {
                 bool inc = is("++");
                 advance();
                 return inc_dec_global(g, inc, false);
+            }
+            if (is_array(globals[g].ty)) {
+                emit_const(globals[g].address);
+                if (is("[")) return array_index_expr(globals[g].ty);
+                return make_pointer_type(array_elem(globals[g].ty), false);
             }
             emit_global_get(g);
             if (is("[") && is_pointer(globals[g].ty)) return index_read(globals[g].ty);
@@ -1384,6 +1468,39 @@ Ty parse_member() {
         }
         cur_ty = structs[si].fields[fi].ty;
         if (!is(".") && !is("->")) break;
+    }
+    if (is_array(cur_ty)) {
+        if (!is("[")) return make_pointer_type(array_elem(cur_ty), false);
+        Ty elem = array_elem(cur_ty);
+        if (is_array(elem) || is_struct(elem))
+            error("елемент такого масиву поля поки не підтримується");
+        int address = index_address_array(cur_ty);
+        if (at_assign_op(cur)) {
+            bool plain = is("=");
+            int op = arith_op(cur.text);
+            advance();
+            int temp = alloc_temp();
+            if (!plain) {
+                if (elem != TY_INT && elem != TY_CHAR)
+                    error("складене присвоєння через масив лише для int або char");
+                emit_local(OP_LOCAL_GET, address);
+                emit_field_load(elem);
+            }
+            convert(parse_assign(), plain ? elem : TY_INT);
+            if (!plain) {
+                emit(op);
+                if (elem == TY_CHAR) convert(TY_INT, TY_CHAR);
+            }
+            emit_local(OP_LOCAL_SET, temp);
+            emit_local(OP_LOCAL_GET, address);
+            emit_local(OP_LOCAL_GET, temp);
+            emit_field_store(elem);
+            emit_local(OP_LOCAL_GET, temp);
+            return elem;
+        }
+        emit_local(OP_LOCAL_GET, address);
+        emit_field_load(elem);
+        return elem;
     }
     if (is_struct(cur_ty)) error("структура за значенням поки не підтримується");
     // b.len++ / b.len--: поле-скаляр на адресі, яку вже дала ланцюжок полів.
@@ -1848,6 +1965,36 @@ void parse_expr_stmt() {
         int g = -1;
         if (!l) g = find_global(cur.text);
         Ty pointer = l ? l->ty : (g >= 0 ? globals[g].ty : TY_VOID);
+        if (is_array(pointer)) {
+            Ty elem = array_elem(pointer);
+            if (is_array(elem) || is_struct(elem))
+                error("присвоєння елементу такого масиву поки не підтримується");
+            advance();
+            if (l) emit_local_address(l->index); else emit_const(globals[g].address);
+            int address = index_address_array(pointer);
+            if (!at_assign_op(cur))
+                error("індексований вираз на початку інструкції буває лише присвоєнням");
+            bool plain = is("=");
+            int op = arith_op(cur.text);
+            advance();
+            int temp = alloc_temp();
+            if (!plain) {
+                if (elem != TY_INT && elem != TY_CHAR)
+                    error("складене присвоєння через масив лише для int або char");
+                emit_local(OP_LOCAL_GET, address);
+                emit_field_load(elem);
+            }
+            convert(parse_assign(), plain ? elem : TY_INT);
+            if (!plain) {
+                emit(op);
+                if (elem == TY_CHAR) convert(TY_INT, TY_CHAR);
+            }
+            emit_local(OP_LOCAL_SET, temp);
+            emit_local(OP_LOCAL_GET, address);
+            emit_local(OP_LOCAL_GET, temp);
+            emit_field_store(elem);
+            return;
+        }
         if (is_pointer(pointer)) {
             advance();
             if (l) emit_local_load(l->index, l->ty);
@@ -1890,6 +2037,33 @@ void parse_stmt();
 void parse_switch();
 
 // int a = 1, b; — локалі wasm; без значення змінна дістає 0 (і в циклі теж).
+// Межа масиву: ціле число, ім'я enum-сталої або const-глобальної.
+int parse_array_bound() {
+    expect("[");
+    int n = 0;
+    if (cur.kind == NUMBER) {
+        n = cur.value;
+        advance();
+    } else if (cur.kind == IDENT) {
+        int ec = find_enum_constant(cur.text);
+        int g = find_global(cur.text);
+        if (ec >= 0) {
+            n = enum_constants[ec].value;
+            advance();
+        } else if (g >= 0 && globals[g].is_const) {
+            n = globals[g].initial;
+            advance();
+        } else {
+            error("межа масиву має бути сталою");
+        }
+    } else {
+        error("очікувалась межа масиву");
+    }
+    expect("]");
+    if (n <= 0) error("межа масиву має бути додатною");
+    return n;
+}
+
 void parse_decl() {
     bool is_const = false;
     Ty ty = parse_type(&is_const);
@@ -1898,6 +2072,21 @@ void parse_decl() {
     for (;;) {
         char name[MAX_TEXT];
         expect_ident(name);
+        if (is("[")) {
+            Ty aty = ty;
+            while (is("[")) aty = array_ty(aty, parse_array_bound());
+            if (is_array(array_elem(aty)) && is_array(array_elem(array_elem(aty))))
+                error("більше двох вимірів масиву поки не підтримується");
+            Local* al = add_local(name, aty, false);
+            int slots = (size_of(aty) + 3) / 4;
+            for (int i = 0; i < slots; ++i) {
+                emit_local_address(al->index + i);
+                emit_const(0);
+                emit_i32_store();
+            }
+            if (!accept(",")) break;
+            continue;
+        }
         if (is_struct(ty)) {
             if (is("=")) error("ініціалізатор структури поки не підтримується");
             Local* sl = add_local(name, ty, false);
@@ -2095,12 +2284,16 @@ void parse_global_decl(Ty ty, char* first_name, bool is_const) {
         if (find_func(name) >= 0 || find_global(name) >= 0)
             error("глобальну змінну вже оголошено");
         if (nglobals == MAX_GLOBALS) error("забагато глобальних змінних");
+        Ty gty = ty;
+        while (is("[")) gty = array_ty(gty, parse_array_bound());
         int initial = 0;
         bool has_initial = accept("=");
+        if (has_initial && is_array(gty))
+            error("ініціалізатор масиву поки не підтримується");
         if (is_const && !has_initial) error("const-змінна потребує початкового значення");
         if (has_initial) {
-            if (is_struct(ty)) error("ініціалізатор структури поки не підтримується");
-            if (is_pointer(ty)) {
+            if (is_struct(gty)) error("ініціалізатор структури поки не підтримується");
+            if (is_pointer(gty)) {
                 if (!accept("nullptr"))
                     error("початкове значення вказівника має бути nullptr");
             } else {
@@ -2118,22 +2311,22 @@ void parse_global_decl(Ty ty, char* first_name, bool is_const) {
                 if (negative) initial = -initial;
             }
         }
-        if (ty == TY_BOOL) initial = initial != 0;
-        if (ty == TY_CHAR) {
+        if (gty == TY_BOOL) initial = initial != 0;
+        if (gty == TY_CHAR) {
             initial &= 255;
             if (initial & 128) initial -= 256;
         }
-        int gsize = (size_of(ty) + 3) / 4 * 4;
+        int gsize = (size_of(gty) + 3) / 4 * 4;
         if (gsize < 4) gsize = 4;
         global_bytes = (global_bytes + 3) / 4 * 4;
         if (global_bytes + gsize > GLOBAL_DATA_MAX) error("забагато глобальних даних");
         Global* g = &globals[nglobals];
         copy_str(g->name, name, MAX_TEXT);
-        g->ty = ty;
+        g->ty = gty;
         g->address = 4 + global_bytes;
         g->initial = initial;
         g->is_const = is_const;
-        if (!is_struct(ty)) {
+        if (!is_struct(gty) && !is_array(gty)) {
             unsigned v = static_cast<unsigned>(initial);
             int at = global_bytes;
             gdata[at] = static_cast<char>(v & 0xffu);
@@ -2178,7 +2371,7 @@ void parse_struct() {
         if (is_struct(fty)) error("вкладена структура полем поки не підтримується");
         char fname[MAX_TEXT];
         expect_ident(fname);
-        if (is("[")) error("масиви в полях структури поки не підтримуються");
+        while (is("[")) fty = array_ty(fty, parse_array_bound());
         expect(";");
         if (field_index(si, fname) >= 0) error("поле вже оголошено");
         if (s->nfields == MAX_FIELDS) error("забагато полів структури");
