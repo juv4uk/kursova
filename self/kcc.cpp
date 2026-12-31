@@ -318,7 +318,9 @@ void expect_ident(char* out) {
 
 // ------------------------------------------------------------ типи й символи
 
-enum Ty { TY_VOID, TY_INT, TY_BOOL, TY_CHAR, TY_PTR };
+enum Ty { TY_VOID, TY_INT, TY_BOOL, TY_CHAR, TY_INT_PTR, TY_BOOL_PTR, TY_CHAR_PTR, TY_NULLPTR };
+
+bool is_pointer(Ty t) { return t == TY_INT_PTR || t == TY_BOOL_PTR || t == TY_CHAR_PTR; }
 
 const int MAX_PARAMS = 16;
 
@@ -440,7 +442,10 @@ Ty parse_type() {
     }
     if (accept("*")) {
         while (accept("*")) {}
-        return TY_PTR;
+        if (base == TY_INT) return TY_INT_PTR;
+        if (base == TY_BOOL) return TY_BOOL_PTR;
+        if (base == TY_CHAR) return TY_CHAR_PTR;
+        error("вказівник на void поки не підтримується");
     }
     return base;
 }
@@ -519,7 +524,7 @@ void emit_br(int op, int label) {
 // Значення на стеку -> bool (0/1), якщо воно ще не bool.
 void to_bool(Ty t) {
     if (t == TY_VOID) error("вираз типу void не має значення");
-    if (t == TY_INT || t == TY_PTR) {
+    if (t == TY_INT || is_pointer(t) || t == TY_NULLPTR) {
         emit_const(0);
         emit(OP_I32_NE);
     }
@@ -527,9 +532,12 @@ void to_bool(Ty t) {
 
 void convert(Ty from, Ty to) {
     if (from == TY_VOID) error("вираз типу void не має значення");
-    if (from == TY_PTR || to == TY_PTR) {
-        if (from != TY_PTR || to != TY_PTR)
-            error("вказівник не можна використовувати як число");
+    if (from == TY_NULLPTR) {
+        if (is_pointer(to)) return;
+        error("nullptr дозволено лише як вказівникове значення");
+    }
+    if (is_pointer(from) || is_pointer(to)) {
+        if (from != to) error("несумісні типи вказівників");
         return;
     }
     if (to == TY_BOOL) to_bool(from);
@@ -619,7 +627,7 @@ Ty parse_primary() {
     }
     if (accept("nullptr")) {
         emit_const(0);
-        return TY_PTR;
+        return TY_NULLPTR;
     }
     if (accept("(")) {
         Ty t = parse_assign();
@@ -743,9 +751,11 @@ Ty parse_eq() {
         int op = is("==") ? OP_I32_EQ : OP_I32_NE;
         advance();
         Ty right = parse_rel();
-        if (t == TY_PTR || right == TY_PTR) {
-            if (t != TY_PTR || right != TY_PTR)
-                error("вказівники можна порівнювати лише з nullptr або іншим вказівником");
+        if (is_pointer(t) || is_pointer(right) || t == TY_NULLPTR || right == TY_NULLPTR) {
+            bool compatible = t == right ||
+                (t == TY_NULLPTR && is_pointer(right)) ||
+                (right == TY_NULLPTR && is_pointer(t));
+            if (!compatible) error("несумісні типи вказівників");
         } else {
             convert(t, TY_INT);
             convert(right, TY_INT);
@@ -1026,7 +1036,7 @@ void parse_global_decl(Ty ty, char* first_name) {
         if (nglobals == MAX_GLOBALS) error("забагато глобальних змінних");
         int initial = 0;
         if (accept("=")) {
-            if (ty == TY_PTR) {
+            if (is_pointer(ty)) {
                 if (!accept("nullptr"))
                     error("початкове значення вказівника має бути nullptr");
             } else {
