@@ -358,10 +358,21 @@ enum Ty {
     TY_NULLPTR
 };
 
+// Структура - це Ty з індексом у таблиці structs; вказівник на структуру -
+// окремий діапазон. Так тип лишається одним значенням Ty, як і решта.
+const int TY_STRUCT_BASE = 100;
+const int TY_STRUCT_PTR_BASE = 200;
+
+bool is_struct(Ty t) { return t >= TY_STRUCT_BASE && t < TY_STRUCT_PTR_BASE; }
+bool is_struct_ptr(Ty t) { return t >= TY_STRUCT_PTR_BASE; }
+
+Ty struct_ptr_ty(int i);
+int struct_index(Ty t);
+
 bool is_pointer(Ty t) {
     return t == TY_INT_PTR || t == TY_UINT_PTR || t == TY_BOOL_PTR || t == TY_CHAR_PTR ||
            t == TY_CONST_INT_PTR || t == TY_CONST_UINT_PTR ||
-           t == TY_CONST_BOOL_PTR || t == TY_CONST_CHAR_PTR;
+           t == TY_CONST_BOOL_PTR || t == TY_CONST_CHAR_PTR || is_struct_ptr(t);
 }
 
 bool is_const_pointer(Ty t) {
@@ -383,11 +394,17 @@ Ty make_pointer_type(Ty base, bool pointee_const) {
     if (base == TY_UINT) return pointee_const ? TY_CONST_UINT_PTR : TY_UINT_PTR;
     if (base == TY_BOOL) return pointee_const ? TY_CONST_BOOL_PTR : TY_BOOL_PTR;
     if (base == TY_CHAR) return pointee_const ? TY_CONST_CHAR_PTR : TY_CHAR_PTR;
+    if (is_struct(base)) {
+        if (pointee_const) error("вказівник на const-структуру поки не підтримується");
+        return struct_ptr_ty(struct_index(base));
+    }
     error("вказівник на цей тип поки не підтримується");
     return TY_VOID;
 }
 
 bool compatible_pointer_types(Ty a, Ty b) {
+    if (is_struct_ptr(a) || is_struct_ptr(b))
+        return is_struct_ptr(a) && is_struct_ptr(b) && struct_index(a) == struct_index(b);
     return is_pointer(a) && is_pointer(b) && pointer_base_type(a) == pointer_base_type(b);
 }
 
@@ -434,6 +451,63 @@ struct EnumConstant {
     int value;
 };
 
+const int MAX_STRUCTS = 32;
+const int MAX_FIELDS = 16;
+
+// Поле структури: ім'я, тип і зміщення від початку (вже з вирівнюванням).
+struct Field {
+    char name[MAX_TEXT];
+    Ty ty;
+    int offset;
+};
+
+struct StructType {
+    char name[MAX_TEXT];
+    int nfields;
+    Field fields[MAX_FIELDS];
+    int size;
+    int align;
+};
+
+StructType structs[MAX_STRUCTS];
+int nstructs = 0;
+
+int find_struct(const char* name) {
+    for (int i = 0; i < nstructs; ++i)
+        if (same(structs[i].name, name)) return i;
+    return -1;
+}
+
+Ty struct_ty(int i) { return static_cast<Ty>(TY_STRUCT_BASE + i); }
+Ty struct_ptr_ty(int i) { return static_cast<Ty>(TY_STRUCT_PTR_BASE + i); }
+
+int struct_index(Ty t) {
+    if (is_struct_ptr(t)) return static_cast<int>(t) - TY_STRUCT_PTR_BASE;
+    return static_cast<int>(t) - TY_STRUCT_BASE;
+}
+
+// Розмір і вирівнювання як у Stage 0 (src/types.hpp): int і вказівник - 4,
+// bool і char - 1, структура - свої size/align.
+int size_of(Ty t) {
+    if (is_struct(t)) return structs[struct_index(t)].size;
+    if (is_struct_ptr(t)) return 4;
+    if (t == TY_BOOL || t == TY_CHAR) return 1;
+    return 4;
+}
+
+int align_of(Ty t) {
+    if (is_struct(t)) return structs[struct_index(t)].align;
+    if (is_struct_ptr(t)) return 4;
+    if (t == TY_BOOL || t == TY_CHAR) return 1;
+    return 4;
+}
+
+int field_index(int si, const char* name) {
+    for (int i = 0; i < structs[si].nfields; ++i)
+        if (same(structs[si].fields[i].name, name)) return i;
+    return -1;
+}
+
 const int MAX_FUNCS = 256;
 const int MAX_TYPES = 64;
 const int MAX_LOCALS = 256;
@@ -441,7 +515,13 @@ const int MAX_GLOBALS = 256;
 const int MAX_ENUM_TYPES = 32;
 const int MAX_ENUM_CONSTANTS = 256;
 const int MAX_SWITCH_CASES = 64;
-const int STACK_MIN_ADDRESS = 4 + MAX_GLOBALS * 4;
+// Глобальні дані лежать у лінійній пам'яті від адреси 4; стек росте вниз і
+// не заходить нижче STACK_MIN_ADDRESS. Структури в глобальних змінних
+// займають свій розмір, тож межа - стала, а не 4 + nglobals * 4.
+const int GLOBAL_DATA_MAX = 4096;
+const int STACK_MIN_ADDRESS = 4 + GLOBAL_DATA_MAX;
+int global_bytes = 0;
+char gdata[GLOBAL_DATA_MAX];
 const int MAX_LOOPS = 32;
 
 Func funcs[MAX_FUNCS];
@@ -522,7 +602,10 @@ Local* add_local(const char* name, Ty ty, bool is_const) {
     Local* l = &locals[nlocals++];
     copy_str(l->name, name, MAX_TEXT);
     l->ty = ty;
-    l->index = next_index++;
+    l->index = next_index;
+    int slots = (size_of(ty) + 3) / 4;
+    if (slots < 1) slots = 1;
+    next_index += slots;
     l->depth = scope_depth;
     l->is_const = is_const;
     return l;
@@ -542,7 +625,8 @@ void close_scope() {
 
 bool at_type() {
     return is("const") || is("int") || is("unsigned") || is("bool") || is("char") || is("void") ||
-           (cur.kind == IDENT && find_enum_type(cur.text) >= 0);
+           is("struct") ||
+           (cur.kind == IDENT && (find_enum_type(cur.text) >= 0 || find_struct(cur.text) >= 0));
 }
 
 Ty parse_type(bool* object_const) {
@@ -559,6 +643,17 @@ Ty parse_type(bool* object_const) {
     else if (cur.kind == IDENT && find_enum_type(cur.text) >= 0) {
         advance();
         base = TY_INT;  // enum зберігається як i32; імена значень лишаються сталими.
+    }
+    else if (accept("struct")) {
+        char sname[MAX_TEXT];
+        expect_ident(sname);
+        int si = find_struct(sname);
+        if (si < 0) error("невідома структура");
+        base = struct_ty(si);
+    }
+    else if (cur.kind == IDENT && find_struct(cur.text) >= 0) {
+        base = struct_ty(find_struct(cur.text));
+        advance();
     } else {
         error("очікувався тип");
         return TY_VOID;
@@ -622,7 +717,10 @@ enum Op {
     OP_I32_SHL = 0x74,
     OP_I32_SHR_S = 0x75,
     OP_I32_SHR_U = 0x76,
-    OP_I32_EXTEND8_S = 0xc0
+    OP_I32_EXTEND8_S = 0xc0,
+    OP_I32_LOAD8_S = 0x2c,
+    OP_I32_LOAD8_U = 0x2d,
+    OP_I32_STORE8 = 0x3a
 };
 
 const int BLOCK_EMPTY = 0x40;
@@ -650,6 +748,32 @@ void emit_i32_store() {
     emit(OP_I32_STORE);
     buf_uleb(*code, 2u);
     buf_uleb(*code, 0u);
+}
+
+// Поле структури: char і bool займають 1 байт (як у Stage 0), тож їх
+// читає й пише байтова інструкція, а не i32.load/i32.store на 4 байти.
+void emit_field_load(Ty t) {
+    if (t == TY_CHAR) {
+        emit(OP_I32_LOAD8_S);
+        buf_uleb(*code, 0u);
+        buf_uleb(*code, 0u);
+    } else if (t == TY_BOOL) {
+        emit(OP_I32_LOAD8_U);
+        buf_uleb(*code, 0u);
+        buf_uleb(*code, 0u);
+    } else {
+        emit_i32_load();
+    }
+}
+
+void emit_field_store(Ty t) {
+    if (t == TY_CHAR || t == TY_BOOL) {
+        emit(OP_I32_STORE8);
+        buf_uleb(*code, 0u);
+        buf_uleb(*code, 0u);
+    } else {
+        emit_i32_store();
+    }
 }
 
 void emit_wasm_global_get(int index) {
@@ -712,6 +836,7 @@ void emit_br(int op, int label) {
 // Значення на стеку -> bool (0/1), якщо воно ще не bool.
 void to_bool(Ty t) {
     if (t == TY_VOID) error("вираз типу void не має значення");
+    if (is_struct(t)) error("структура за значенням поки не підтримується");
     if (t == TY_INT || t == TY_UINT || is_pointer(t) || t == TY_NULLPTR) {
         emit_const(0);
         emit(OP_I32_NE);
@@ -720,6 +845,7 @@ void to_bool(Ty t) {
 
 void convert(Ty from, Ty to) {
     if (from == TY_VOID) error("вираз типу void не має значення");
+    if (is_struct(from) || is_struct(to)) error("структура за значенням поки не підтримується");
     if (from == TY_NULLPTR) {
         if (is_pointer(to)) return;
         error("nullptr дозволено лише як вказівникове значення");
@@ -769,6 +895,8 @@ Ty compound_value_type(const char* op, Ty type) {
 // ------------------------------------------------------------ вирази
 
 Ty parse_assign();
+Ty parse_member();
+bool at_assign_op(const Token& t);
 
 Ty parse_call(int f) {
     advance();  // ім'я
@@ -909,6 +1037,8 @@ Ty parse_primary() {
         return target;
     }
     if (cur.kind == IDENT) {
+        if (nxt.kind == PUNCT && (same(nxt.text, ".") || same(nxt.text, "->")))
+            return parse_member();
         if (nxt.kind == PUNCT && same(nxt.text, "(")) {
             int f = find_func(cur.text);
             if (f < 0) error("функцію не оголошено");
@@ -952,8 +1082,19 @@ Ty parse_primary() {
 
 Ty parse_unary() {
     if (accept("&")) {
-        if (cur.kind != IDENT) error("адресується лише скалярна змінна");
+        if (cur.kind != IDENT) error("адресується лише змінна");
         Local* local = find_local(cur.text);
+        if (local && is_struct(local->ty)) {
+            advance();
+            emit_local_address(local->index);
+            return struct_ptr_ty(struct_index(local->ty));
+        }
+        int sg = find_global(cur.text);
+        if (!local && sg >= 0 && is_struct(globals[sg].ty)) {
+            advance();
+            emit_const(globals[sg].address);
+            return struct_ptr_ty(struct_index(globals[sg].ty));
+        }
         if (local) {
             Ty pointer = make_pointer_type(local->ty, local->is_const);
             if (pointer == TY_VOID) error("адреса такого типу поки не підтримується");
@@ -973,6 +1114,8 @@ Ty parse_unary() {
     }
     if (accept("*")) {
         Ty pointer_type = parse_unary();
+        if (is_struct_ptr(pointer_type))
+            error("структура за значенням через * поки не підтримується");
         Ty target = is_pointer(pointer_type) ? pointer_base_type(pointer_type) : TY_VOID;
         if (target == TY_VOID) error("розіменовується лише типізований вказівник");
         int address = alloc_temp();
@@ -1025,6 +1168,86 @@ Ty parse_unary() {
         error("змінну не оголошено");
     }
     return parse_primary();
+}
+
+// s.f і p->f: адреса поля в стеку, далі читання або присвоєння.
+// База - локальна чи глобальна структура (`.`) або вказівник на структуру
+// (`->`); ланцюжок `a.b.c` чи `p->f->g` іде далі тим самим шляхом.
+Ty parse_member() {
+    char name[MAX_TEXT];
+    copy_str(name, cur.text, MAX_TEXT);
+    advance();
+    Ty cur_ty;
+    Local* l = find_local(name);
+    if (l) {
+        if (!is_struct(l->ty) && !is_struct_ptr(l->ty))
+            error("поле лише в структури або вказівника на структуру");
+        emit_local_address(l->index);
+        cur_ty = l->ty;
+    } else {
+        int g = find_global(name);
+        if (g < 0) error("змінну не оголошено");
+        if (!is_struct(globals[g].ty) && !is_struct_ptr(globals[g].ty))
+            error("поле лише в структури або вказівника на структуру");
+        emit_const(globals[g].address);
+        cur_ty = globals[g].ty;
+    }
+    for (;;) {
+        if (accept(".")) {
+            if (!is_struct(cur_ty)) error("'.' потребує структури");
+        } else if (accept("->")) {
+            if (!is_struct_ptr(cur_ty)) error("'->' потребує вказівника на структуру");
+            emit_i32_load();
+            int pointer_temp = alloc_temp();
+            emit_local(OP_LOCAL_SET, pointer_temp);
+            emit_null_check(pointer_temp);
+            emit_local(OP_LOCAL_GET, pointer_temp);
+        } else {
+            error("очікувався '.' або '->'");
+            return TY_VOID;
+        }
+        char field_name[MAX_TEXT];
+        expect_ident(field_name);
+        int si = struct_index(cur_ty);
+        int fi = field_index(si, field_name);
+        if (fi < 0) error("немає такого поля структури");
+        if (structs[si].fields[fi].offset != 0) {
+            emit_const(structs[si].fields[fi].offset);
+            emit(OP_I32_ADD);
+        }
+        cur_ty = structs[si].fields[fi].ty;
+        if (!is(".") && !is("->")) break;
+    }
+    if (is_struct(cur_ty)) error("структура за значенням поки не підтримується");
+    if (at_assign_op(cur)) {
+        char operation[MAX_TEXT];
+        copy_str(operation, cur.text, MAX_TEXT);
+        bool plain = same(operation, "=");
+        int op = compound_op(operation, cur_ty);
+        advance();
+        int addr_temp = alloc_temp();
+        emit_local(OP_LOCAL_SET, addr_temp);
+        if (!plain) {
+            if (cur_ty != TY_INT && cur_ty != TY_UINT && cur_ty != TY_CHAR)
+                error("складене присвоєння підтримує лише int, unsigned і char");
+            emit_local(OP_LOCAL_GET, addr_temp);
+            emit_field_load(cur_ty);
+        }
+        convert(parse_assign(), plain ? cur_ty : compound_value_type(operation, cur_ty));
+        if (!plain) {
+            emit(op);
+            if (cur_ty == TY_CHAR) convert(TY_INT, TY_CHAR);
+        }
+        int value_temp = alloc_temp();
+        emit_local(OP_LOCAL_SET, value_temp);
+        emit_local(OP_LOCAL_GET, addr_temp);
+        emit_local(OP_LOCAL_GET, value_temp);
+        emit_field_store(cur_ty);
+        emit_local(OP_LOCAL_GET, value_temp);
+        return cur_ty;
+    }
+    emit_field_load(cur_ty);
+    return cur_ty;
 }
 
 Ty parse_mul() {
@@ -1420,6 +1643,18 @@ void parse_decl() {
     for (;;) {
         char name[MAX_TEXT];
         expect_ident(name);
+        if (is_struct(ty)) {
+            if (is("=")) error("ініціалізатор структури поки не підтримується");
+            Local* sl = add_local(name, ty, false);
+            int slots = (size_of(ty) + 3) / 4;
+            for (int i = 0; i < slots; ++i) {
+                emit_local_address(sl->index + i);
+                emit_const(0);
+                emit_i32_store();
+            }
+            if (!accept(",")) break;
+            continue;
+        }
         int value_temp = alloc_temp();
         if (accept("=")) convert(parse_assign(), ty);
         else {
@@ -1602,6 +1837,7 @@ void parse_global_decl(Ty ty, char* first_name, bool is_const) {
         bool has_initial = accept("=");
         if (is_const && !has_initial) error("const-змінна потребує початкового значення");
         if (has_initial) {
+            if (is_struct(ty)) error("ініціалізатор структури поки не підтримується");
             if (is_pointer(ty)) {
                 if (!accept("nullptr"))
                     error("початкове значення вказівника має бути nullptr");
@@ -1625,12 +1861,25 @@ void parse_global_decl(Ty ty, char* first_name, bool is_const) {
             initial &= 255;
             if (initial & 128) initial -= 256;
         }
+        int gsize = (size_of(ty) + 3) / 4 * 4;
+        if (gsize < 4) gsize = 4;
+        global_bytes = (global_bytes + 3) / 4 * 4;
+        if (global_bytes + gsize > GLOBAL_DATA_MAX) error("забагато глобальних даних");
         Global* g = &globals[nglobals];
         copy_str(g->name, name, MAX_TEXT);
         g->ty = ty;
-        g->address = 4 + nglobals * 4;
+        g->address = 4 + global_bytes;
         g->initial = initial;
         g->is_const = is_const;
+        if (!is_struct(ty)) {
+            unsigned v = static_cast<unsigned>(initial);
+            int at = global_bytes;
+            gdata[at] = static_cast<char>(v & 0xffu);
+            gdata[at + 1] = static_cast<char>((v >> 8) & 0xffu);
+            gdata[at + 2] = static_cast<char>((v >> 16) & 0xffu);
+            gdata[at + 3] = static_cast<char>((v >> 24) & 0xffu);
+        }
+        global_bytes += gsize;
         ++nglobals;
         if (!accept(",")) break;
         expect_ident(name);
@@ -1638,6 +1887,53 @@ void parse_global_decl(Ty ty, char* first_name, bool is_const) {
     expect(";");
 }
 
+
+// struct Name { int a; char b; ... }; — поля int/unsigned/bool/char і
+// типізовані вказівники (масиви в полях - окремий крок). Розкладка та сама,
+// що в Stage 0 (src/types.hpp): поле починається з кратності свого
+// вирівнювання, розмір структури - кратний найбільшому вирівнюванню полів.
+void parse_struct() {
+    expect("struct");
+    char sname[MAX_TEXT];
+    expect_ident(sname);
+    if (find_struct(sname) >= 0 || find_enum_type(sname) >= 0 || find_func(sname) >= 0 ||
+        find_global(sname) >= 0)
+        error("ім'я структури вже використано");
+    if (nstructs == MAX_STRUCTS) error("забагато структур");
+    int si = nstructs++;
+    StructType* s = &structs[si];
+    copy_str(s->name, sname, MAX_TEXT);
+    s->nfields = 0;
+    s->size = 0;
+    s->align = 1;
+    expect("{");
+    int offset = 0;
+    int align = 1;
+    while (!accept("}")) {
+        if (cur.kind == END) error("незакритий struct");
+        Ty fty = parse_type(nullptr);
+        if (fty == TY_VOID) error("поле не може мати тип void");
+        if (is_struct(fty)) error("вкладена структура полем поки не підтримується");
+        char fname[MAX_TEXT];
+        expect_ident(fname);
+        if (is("[")) error("масиви в полях структури поки не підтримуються");
+        expect(";");
+        if (field_index(si, fname) >= 0) error("поле вже оголошено");
+        if (s->nfields == MAX_FIELDS) error("забагато полів структури");
+        int a = align_of(fty);
+        if (a > align) align = a;
+        offset = (offset + a - 1) / a * a;
+        Field* f = &s->fields[s->nfields++];
+        copy_str(f->name, fname, MAX_TEXT);
+        f->ty = fty;
+        f->offset = offset;
+        offset += size_of(fty);
+    }
+    expect(";");
+    s->align = align;
+    if (offset == 0) offset = 1;
+    s->size = (offset + align - 1) / align * align;
+}
 
 int parse_enum_value() {
     bool negative = accept("-");
@@ -1790,6 +2086,7 @@ void parse_function() {
         parse_global_decl(ret, name, ret_const);
         return;
     }
+    if (is_struct(ret)) error("структура за значенням у результаті поки не підтримується");
     expect("(");
     Ty params[MAX_PARAMS];
     bool param_const[MAX_PARAMS];
@@ -1802,6 +2099,7 @@ void parse_function() {
             param_const[n] = false;
             params[n] = parse_type(&param_const[n]);
             if (params[n] == TY_VOID) error("параметр не може мати тип void");
+            if (is_struct(params[n])) error("структура за значенням у параметрі поки не підтримується");
             pnames[n][0] = '\0';
             if (cur.kind == IDENT) expect_ident(pnames[n]);
             ++n;
@@ -1988,14 +2286,8 @@ void write_module() {
         buf_byte(sec, 0x41);  // i32.const
         buf_sleb(sec, 4);
         buf_byte(sec, 0x0b);  // end
-        buf_uleb(sec, static_cast<unsigned>(nglobals * 4));
-        for (int i = 0; i < nglobals; ++i) {
-            unsigned value = static_cast<unsigned>(globals[i].initial);
-            buf_byte(sec, static_cast<int>(value & 0xffu));
-            buf_byte(sec, static_cast<int>((value >> 8) & 0xffu));
-            buf_byte(sec, static_cast<int>((value >> 16) & 0xffu));
-            buf_byte(sec, static_cast<int>((value >> 24) & 0xffu));
-        }
+        buf_uleb(sec, static_cast<unsigned>(global_bytes));
+        for (int i = 0; i < global_bytes; ++i) buf_byte(sec, gdata[i] & 0xff);
         buf_section(out, 11, sec);
     }
 
@@ -2017,6 +2309,7 @@ int main() {
     advance();
     while (cur.kind != END) {
         if (is("enum")) parse_enum();
+        else if (is("struct")) parse_struct();
         else parse_function();
     }
     write_module();
