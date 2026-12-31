@@ -1,7 +1,7 @@
 # Курсова робота з ООП
 
-<p><a href="https://github.com/juv4uk/kursova/actions/workflows/ci.yml?query=branch%3Amain+is%3Asuccess"><strong>▶ Відкрити компілятор kcc у переглядачі (kcc.html з останнього прогону CI)</strong></a></p>
-<sub>Відкрий найновіший прогін і в розділі Artifacts натисни kcc.html (потрібно увійти в GitHub), тоді відкрий завантажений файл у переглядачі.</sub>
+<p><a href="https://juv4uk.github.io/kursova/"><strong>▶ Відкрити компілятор kcc у переглядачі</strong></a> · <a href="https://github.com/juv4uk/kursova/actions/workflows/ci.yml?query=branch%3Amain+is%3Asuccess">kcc.html з CI</a></p>
+<sub>Сторінка відкривається одразу, встановлювати нічого не треба.</sub>
 
 - **Дисципліна:** Об’єктно-орієнтоване програмування
 - **Група:** 31 ІПЗ
