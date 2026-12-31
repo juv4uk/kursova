@@ -4,7 +4,7 @@
 //   kcc prog.cpp -S [-o prog.wat]    текстовий лістинг WAT
 //   kcc prog.cpp --html [-o p.html]  одна HTML-сторінка з вшитою програмою
 //   kcc prog.cpp --stats             ще й статистика арени й пулу
-//   kcc --playground out.html --compiler-wasm kcc.wasm [приклади.cpp ...]
+//   kcc --browser-page out.html --compiler-wasm kcc.wasm [приклади.cpp ...]
 //                                    сторінка з самим компілятором усередині
 #include <fstream>
 #include <iostream>
@@ -50,16 +50,16 @@ std::string replace_ext(const std::string& path, const std::string& ext) {
 int usage() {
     std::cerr << "використання:\n"
                  "  kcc <файл.cpp> [-o вихід] [-S | --html] [--stats]\n"
-                 "  kcc --playground <out.html> --compiler-wasm <kcc.wasm> [приклад.cpp ...]\n";
+                 "  kcc --browser-page <out.html> --compiler-wasm <kcc.wasm> [приклад.cpp ...]\n";
     return 2;
 }
 
-int playground(int argc, char** argv) {
+int browser_page(int argc, char** argv) {
     std::string out_path, compiler_path;
     std::vector<std::string> examples;
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
-        if (a == "--playground" && i + 1 < argc) out_path = argv[++i];
+        if (a == "--browser-page" && i + 1 < argc) out_path = argv[++i];
         else if (a == "--compiler-wasm" && i + 1 < argc) compiler_path = argv[++i];
         else examples.push_back(a);
     }
@@ -79,7 +79,7 @@ int playground(int argc, char** argv) {
         }
         ex.push_back({stem_of(p), src});
     }
-    std::string page = kcc::make_playground_page(compiler, ex);
+    std::string page = kcc::make_compiler_page(compiler, ex);
     if (!write_file(out_path, page.data(), page.size())) {
         std::cerr << "kcc: не можу записати " << out_path << "\n";
         return 1;
@@ -91,7 +91,7 @@ int playground(int argc, char** argv) {
 
 int main(int argc, char** argv) {
     for (int i = 1; i < argc; ++i)
-        if (std::string(argv[i]) == "--playground") return playground(argc, argv);
+        if (std::string(argv[i]) == "--browser-page") return browser_page(argc, argv);
 
     std::string input, output;
     bool text = false, html = false, stats = false;

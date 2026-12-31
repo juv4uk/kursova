@@ -1,6 +1,6 @@
 // Запускає JS згенерованої сторінки під node з найпростішою підробкою DOM:
 // перевіряє, що сторінка справді компілює й виконує програму і показує вивід.
-// argv: page.html "очікуваний вивід (підрядок)" [текст програми для пісочниці]
+// argv: page.html "очікуваний вивід (підрядок)" [текст програми для компілятора в браузері]
 import { readFileSync } from "node:fs";
 import { Worker as NodeWorker } from "node:worker_threads";
 import { resolveObjectURL } from "node:buffer";

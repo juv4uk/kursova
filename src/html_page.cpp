@@ -355,7 +355,7 @@ std::string make_program_page(std::string_view name, std::string_view source,
     return std::string(kPageHead) + data + kPageTail;
 }
 
-std::string make_playground_page(const std::vector<std::uint8_t>& compiler_wasm,
+std::string make_compiler_page(const std::vector<std::uint8_t>& compiler_wasm,
                                  const std::vector<Example>& examples) {
     std::string data = "{\"compiler\":\"" + base64(compiler_wasm) + "\",\"examples\":[";
     for (std::size_t i = 0; i < examples.size(); ++i) {
