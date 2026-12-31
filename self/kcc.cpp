@@ -169,6 +169,14 @@ void next_char() {
 
 bool is_letter(int c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'; }
 bool is_digit(int c) { return c >= '0' && c <= '9'; }
+bool is_hex_digit(int c) {
+    return is_digit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+}
+int hex_value(int c) {
+    if (is_digit(c)) return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    return c - 'A' + 10;
+}
 
 void skip_space() {
     for (;;) {
@@ -246,9 +254,21 @@ void lex(Token& t) {
     }
     if (is_digit(lx.ch)) {
         int v = 0;
-        while (is_digit(lx.ch)) {
-            v = v * 10 + (lx.ch - '0');
+        bool hex = lx.ch == '0' && (lx.ahead == 'x' || lx.ahead == 'X');
+        if (hex) {
             take(t);
+            take(t);
+            if (!is_hex_digit(lx.ch)) error("після 0x очікувалась шістнадцяткова цифра");
+            while (is_hex_digit(lx.ch)) {
+                if (v > 0x07ffffff) error("шістнадцятковий літерал не влазить у int");
+                v = v * 16 + hex_value(lx.ch);
+                take(t);
+            }
+        } else {
+            while (is_digit(lx.ch)) {
+                v = v * 10 + (lx.ch - '0');
+                take(t);
+            }
         }
         t.text[t.value] = '\0';
         t.kind = NUMBER;
@@ -357,10 +377,22 @@ struct Global {
     int initial;
 };
 
+struct EnumType {
+    char name[MAX_TEXT];
+};
+
+struct EnumConstant {
+    char name[MAX_TEXT];
+    int value;
+};
+
 const int MAX_FUNCS = 256;
 const int MAX_TYPES = 64;
 const int MAX_LOCALS = 256;
 const int MAX_GLOBALS = 256;
+const int MAX_ENUM_TYPES = 32;
+const int MAX_ENUM_CONSTANTS = 256;
+const int MAX_SWITCH_CASES = 64;
 const int STACK_MIN_ADDRESS = 4 + MAX_GLOBALS * 4;
 const int MAX_LOOPS = 32;
 
@@ -369,6 +401,10 @@ int nfuncs = 0;
 bool seen_own = false;  // імпорти мають іти до першої власної функції: вони перші в нумерації
 Global globals[MAX_GLOBALS];
 int nglobals = 0;
+EnumType enum_types[MAX_ENUM_TYPES];
+int nenum_types = 0;
+EnumConstant enum_constants[MAX_ENUM_CONSTANTS];
+int nenum_constants = 0;
 FuncType types[MAX_TYPES];
 int ntypes = 0;
 
@@ -383,8 +419,9 @@ int frame_base_local = 0;
 int function_return_label = 0;
 
 // Мітки break/continue як абсолютна глибина блоку; br бере відносну.
-int brk_label[MAX_LOOPS];
-int cont_label[MAX_LOOPS];
+int brk_label[MAX_LOOPS];  // стек найближчих циклів і switch для break
+int cont_label[MAX_LOOPS]; // лише цикли для continue
+int nbreaks = 0;
 int nloops = 0;
 int depth = 0;
 
@@ -409,6 +446,18 @@ int find_func(const char* name) {
 int find_global(const char* name) {
     for (int i = 0; i < nglobals; ++i)
         if (same(globals[i].name, name)) return i;
+    return -1;
+}
+
+int find_enum_type(const char* name) {
+    for (int i = 0; i < nenum_types; ++i)
+        if (same(enum_types[i].name, name)) return i;
+    return -1;
+}
+
+int find_enum_constant(const char* name) {
+    for (int i = 0; i < nenum_constants; ++i)
+        if (same(enum_constants[i].name, name)) return i;
     return -1;
 }
 
@@ -442,7 +491,10 @@ void close_scope() {
     scope_depth--;
 }
 
-bool at_type() { return is("int") || is("bool") || is("char") || is("void"); }
+bool at_type() {
+    return is("int") || is("bool") || is("char") || is("void") ||
+           (cur.kind == IDENT && find_enum_type(cur.text) >= 0);
+}
 
 Ty parse_type() {
     Ty base;
@@ -450,7 +502,10 @@ Ty parse_type() {
     else if (accept("bool")) base = TY_BOOL;
     else if (accept("char")) base = TY_CHAR;
     else if (accept("void")) base = TY_VOID;
-    else {
+    else if (cur.kind == IDENT && find_enum_type(cur.text) >= 0) {
+        advance();
+        base = TY_INT;  // enum зберігається як i32; імена значень лишаються сталими.
+    } else {
         error("очікувався тип");
         return TY_VOID;
     }
@@ -498,6 +553,7 @@ enum Op {
     OP_I32_MUL = 0x6c,
     OP_I32_DIV_S = 0x6d,
     OP_I32_REM_S = 0x6f,
+    OP_I32_OR = 0x72,
     OP_I32_EXTEND8_S = 0xc0
 };
 
@@ -745,6 +801,12 @@ Ty parse_primary() {
             }
             emit_global_get(g);
             return globals[g].ty;
+        }
+        int e = find_enum_constant(cur.text);
+        if (e >= 0) {
+            emit_const(enum_constants[e].value);
+            advance();
+            return TY_INT;
         }
         error("змінну не оголошено");
     }
@@ -1111,12 +1173,12 @@ void parse_while() {
     parse_cond();
     emit(OP_I32_EQZ);
     emit_br(OP_BR_IF, brk);
-    if (nloops == MAX_LOOPS) error("цикли вкладено надто глибоко");
-    brk_label[nloops] = brk;
-    cont_label[nloops] = loop;
-    nloops++;
+    if (nloops == MAX_LOOPS || nbreaks == MAX_LOOPS) error("керування вкладено надто глибоко");
+    brk_label[nbreaks++] = brk;
+    cont_label[nloops++] = loop;
     parse_scoped_stmt();
     nloops--;
+    nbreaks--;
     emit_br(OP_BR, loop);
     close_block();
     close_block();
@@ -1150,12 +1212,12 @@ void parse_for() {
     for (int i = step_at; i < code->len; ++i) buf_byte(step, code->data[i]);
     code->len = step_at;
     open_block(OP_BLOCK, BLOCK_EMPTY);  // continue стрибає в кінець цього блоку
-    if (nloops == MAX_LOOPS) error("цикли вкладено надто глибоко");
-    brk_label[nloops] = brk;
-    cont_label[nloops] = depth - 1;
-    nloops++;
+    if (nloops == MAX_LOOPS || nbreaks == MAX_LOOPS) error("керування вкладено надто глибоко");
+    brk_label[nbreaks++] = brk;
+    cont_label[nloops++] = depth - 1;
     parse_scoped_stmt();
     nloops--;
+    nbreaks--;
     close_block();
     buf_bytes(*code, step);
     buf_free(step);
@@ -1188,6 +1250,8 @@ void parse_stmt() {
         parse_while();
     } else if (accept("for")) {
         parse_for();
+    } else if (is("switch")) {
+        parse_switch();
     } else if (accept("return")) {
         if (!is(";")) {
             if (fn->ret == TY_VOID) error("void-функція не повертає значення");
@@ -1198,8 +1262,8 @@ void parse_stmt() {
         expect(";");
         emit_br(OP_BR, function_return_label);
     } else if (accept("break")) {
-        if (nloops == 0) error("'break' поза циклом");
-        emit_br(OP_BR, brk_label[nloops - 1]);
+        if (nbreaks == 0) error("'break' поза циклом або switch");
+        emit_br(OP_BR, brk_label[nbreaks - 1]);
         expect(";");
     } else if (accept("continue")) {
         if (nloops == 0) error("'continue' поза циклом");
@@ -1288,6 +1352,142 @@ void parse_global_decl(Ty ty, char* first_name) {
     expect(";");
 }
 
+
+int parse_enum_value() {
+    bool negative = accept("-");
+    if (accept("+")) negative = false;
+    int value;
+    if (cur.kind == NUMBER || cur.kind == CHAR) {
+        value = cur.value;
+        advance();
+    } else if (cur.kind == IDENT) {
+        int item = find_enum_constant(cur.text);
+        if (item < 0) error("значення enum має бути сталою");
+        value = enum_constants[item].value;
+        advance();
+    } else {
+        error("очікувалось стале ціле значення");
+        return 0;
+    }
+    return negative ? -value : value;
+}
+
+// Stage 1 приймає звичайні іменовані enum як i32 та зберігає імена значень.
+// Це мінімальна форма, потрібна для тегів токенів і кодів інструкцій kcc.
+void parse_enum() {
+    expect("enum");
+    char type_name[MAX_TEXT];
+    expect_ident(type_name);
+    if (find_enum_type(type_name) >= 0 || find_enum_constant(type_name) >= 0 ||
+        find_func(type_name) >= 0 || find_global(type_name) >= 0)
+        error("ім'я enum уже використано");
+    if (nenum_types == MAX_ENUM_TYPES) error("забагато типів enum");
+    copy_str(enum_types[nenum_types++].name, type_name, MAX_TEXT);
+    expect("{");
+    int next_value = 0;
+    for (;;) {
+        char name[MAX_TEXT];
+        expect_ident(name);
+        if (find_enum_constant(name) >= 0 || find_enum_type(name) >= 0)
+            error("значення enum уже оголошено");
+        if (find_func(name) >= 0 || find_global(name) >= 0)
+            error("ім'я значення enum уже використано");
+        if (accept("=")) next_value = parse_enum_value();
+        if (nenum_constants == MAX_ENUM_CONSTANTS) error("забагато значень enum");
+        copy_str(enum_constants[nenum_constants].name, name, MAX_TEXT);
+        enum_constants[nenum_constants].value = next_value++;
+        nenum_constants++;
+        if (accept("}")) break;
+        expect(",");
+        if (accept("}")) break;  // дозволити кому після останнього значення
+    }
+    expect(";");
+}
+
+void parse_switch_body() {
+    while (!is("case") && !is("default") && !is("}")) {
+        if (cur.kind == END) error("незакритий switch");
+        parse_stmt();
+    }
+}
+
+// Обмежений switch для компілятора: послідовність груп case/default,
+// без неявного провалювання між різними групами. Сусідні case групуються.
+void parse_switch() {
+    expect("switch");
+    expect("(");
+    Ty switch_type = parse_assign();
+    if (switch_type == TY_VOID || is_pointer(switch_type) || switch_type == TY_NULLPTR)
+        error("switch потребує цілого значення");
+    convert(switch_type, TY_INT);
+    int value_temp = alloc_temp();
+    emit_local(OP_LOCAL_SET, value_temp);
+    expect(")");
+    expect("{");
+
+    open_block(OP_BLOCK, BLOCK_EMPTY);
+    int switch_label = depth - 1;
+    if (nbreaks == MAX_LOOPS) error("керування вкладено надто глибоко");
+    brk_label[nbreaks++] = switch_label;
+
+    int opened_ifs = 0;
+    int seen_values[MAX_SWITCH_CASES];
+    int nseen = 0;
+    bool first_group = true;
+    bool saw_default = false;
+
+    while (!accept("}")) {
+        if (accept("case")) {
+            if (saw_default) error("case не може йти після default");
+            int group_values[MAX_SWITCH_CASES];
+            int group_count = 0;
+            for (;;) {
+                if (group_count == MAX_SWITCH_CASES) error("забагато міток case");
+                int v = parse_enum_value();
+                for (int i = 0; i < nseen; ++i)
+                    if (seen_values[i] == v) error("значення case повторюється");
+                if (nseen == MAX_SWITCH_CASES) error("забагато міток case");
+                seen_values[nseen++] = v;
+                group_values[group_count++] = v;
+                expect(":");
+                if (!accept("case")) break;
+            }
+
+            if (!first_group) emit(OP_ELSE);
+            emit_local(OP_LOCAL_GET, value_temp);
+            emit_const(group_values[0]);
+            emit(OP_I32_EQ);
+            for (int i = 1; i < group_count; ++i) {
+                emit_local(OP_LOCAL_GET, value_temp);
+                emit_const(group_values[i]);
+                emit(OP_I32_EQ);
+                emit(OP_I32_OR);
+            }
+            open_block(OP_IF, BLOCK_EMPTY);
+            opened_ifs++;
+            parse_switch_body();
+            first_group = false;
+        } else if (accept("default")) {
+            if (saw_default) error("default повторюється");
+            expect(":");
+            saw_default = true;
+            if (!first_group) emit(OP_ELSE);
+            parse_switch_body();
+            if (!is("}")) error("default має бути останньою міткою switch");
+            if (first_group) first_group = false;
+        } else {
+            error("очікувалась мітка case або default");
+        }
+    }
+
+    while (opened_ifs > 0) {
+        close_block();
+        opened_ifs--;
+    }
+    close_block();
+    nbreaks--;
+}
+
 void parse_function() {
     bool imported = false;
     if (accept("extern")) {
@@ -1335,6 +1535,7 @@ void parse_function() {
     scope_depth = 0;
     depth = 1;
     nloops = 0;
+    nbreaks = 0;
     open_scope();
     for (int i = 0; i < n; ++i) add_local(pnames[i][0] ? pnames[i] : "", params[i]);
 
@@ -1525,7 +1726,10 @@ int main() {
     lex(nxt);
     lex(after_nxt);
     advance();
-    while (cur.kind != END) parse_function();
+    while (cur.kind != END) {
+        if (is("enum")) parse_enum();
+        else parse_function();
+    }
     write_module();
     for (int i = 0; i < nfuncs; ++i)
         if (funcs[i].code.data) buf_free(funcs[i].code);
