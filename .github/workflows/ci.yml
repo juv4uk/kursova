@@ -241,6 +241,14 @@ jobs:
           Коміт: $GITHUB_SHA
 
           У вкладеннях — виконувана програма й компілятор для Linux (GCC, Clang), Windows (MSVC), самодостатня HTML-сторінка kcc та kcc-stage1.wasm. Stage 1 скомпільовано stage 0; його вихід перевірено на збіг зі stage 0 для прикладу hello."
+          # GITHUB_TOKEN не може створити реліз для старого commit, якщо main уже змінив workflow.
+          # Застарілий прогін пропускаємо; актуальний main отримає власну чернетку.
+          current_main="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')"
+          if [[ "$current_main" != "$GITHUB_SHA" ]]; then
+            echo "::notice::Чернетку пропущено: перевірений коміт $GITHUB_SHA застарів, main зараз $current_main."
+            exit 0
+          fi
+
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$tag" release-assets/* --repo "$GITHUB_REPOSITORY" --clobber
             gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft --title "$title" --notes "$notes"
