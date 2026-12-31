@@ -38,13 +38,14 @@ GitHub не відкриває HTML як сторінку: на сайті ти 
 
 Артефакт GitHub зберігає 90 днів, а свіжий з'являється після кожного пуша.
 
-**Реліз.** Після успішних перевірок Linux GCC + ASan/UBSan,
-Linux Clang, Windows MSVC і браузерної збірки CI публікує реліз.
+**Чернетка релізу.** Після успішних перевірок Linux GCC + ASan/UBSan,
+Linux Clang, Windows MSVC, браузерної збірки й ланцюга самозбірки CI
+створює чернетку релізу.
 У ньому є виконувані файли для трьох платформних збірок, самодостатній
 `kcc.html`, `kcc-stage1.wasm`, зібраний Stage 0, і файл `SHA256SUMS`.
 Самозбірку підтверджено: Stage 1 компілює власний `self/kcc.cpp` у Stage 2,
 Stage 2 — у Stage 3, і Stage 2 збігається зі Stage 3 байт у байт (CTest
-`self_compile_chain`). Релізи доступні у
+`self_compile_chain`). Чернетки доступні у
 [Releases](https://github.com/juv4uk/kursova/releases).
 
 **Файл із репозиторію, на телефоні (Android, Chrome):**
@@ -269,4 +270,4 @@ build/kcc examples/primes.cpp --stats         # ще й статистика а�
 - `examples/` — приклади, `examples/mistakes/` — типові помилки з пам'яттю для показу,
   `tests/` — тести, `demo/` — готові сторінки для показу
 - `.github/workflows/ci.yml` — CI: Linux (GCC і Clang), Windows (MSVC);
-  після успіху публікує реліз
+  після успіху створює чернетку релізу

@@ -164,8 +164,8 @@ jobs:
           archive: false
           if-no-files-found: error
 
-  publish-release:
-    name: Реліз
+  publish-draft:
+    name: Чернетка релізу
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [build-test, browser-page]
     runs-on: ubuntu-24.04
@@ -216,7 +216,7 @@ jobs:
           node tests/support/check_self_compile.mjs release-assets/kcc-linux-clang \
             self/kcc.cpp tests/support/run_wasm.mjs examples/hello.cpp tests/stage1
 
-      - name: Опублікувати реліз
+      - name: Створити чернетку релізу
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -233,7 +233,7 @@ jobs:
           # Рядок ратчета самозбірки з файла цього коміта: його підставляє текст випуску.
           ratchet_line="$(sed -n 's/^line=//p' tests/stage1-self-progress.txt | head -n 1)"
           test -n "$ratchet_line"
-          notes="Автоматичний випуск збірки main. Самозбірка підтверджена: Stage 1 компілює self/kcc.cpp у Stage 2, Stage 2 — у Stage 3, і Stage 2 == Stage 3 байт у байт (CTest self_compile_chain).
+          notes="Автоматична чернетка релізу зі збірки main. Самозбірка підтверджена: Stage 1 компілює self/kcc.cpp у Stage 2, Stage 2 — у Stage 3, і Stage 2 == Stage 3 байт у байт (CTest self_compile_chain).
 
           Коміт: $GITHUB_SHA
 
@@ -253,7 +253,7 @@ jobs:
 
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$tag" release-assets/* --repo "$GITHUB_REPOSITORY" --clobber
-            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --title "$title" --notes "$notes"
+            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft --title "$title" --notes "$notes"
           else
-            gh release create "$tag" release-assets/* --repo "$GITHUB_REPOSITORY" --title "$title" --notes "$notes" --target "$GITHUB_SHA"
+            gh release create "$tag" release-assets/* --repo "$GITHUB_REPOSITORY" --draft --title "$title" --notes "$notes" --target "$GITHUB_SHA"
           fi
