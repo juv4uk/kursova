@@ -160,8 +160,8 @@ jobs:
           archive: false
           if-no-files-found: error
 
-  publish-draft:
-    name: Чернетка релізу
+  publish-release:
+    name: Реліз
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [build-test, browser-page]
     runs-on: ubuntu-24.04
@@ -204,7 +204,7 @@ jobs:
           test -s release-assets/kcc-stage1.wasm
           (cd release-assets && sha256sum * > SHA256SUMS)
 
-      - name: Створити або оновити чернетку релізу
+      - name: Опублікувати реліз
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -221,7 +221,7 @@ jobs:
           # Рядок ратчета самозбірки з файла цього коміта: його підставляє текст випуску.
           ratchet_line="$(sed -n 's/^line=//p' tests/stage1-self-progress.txt | head -n 1)"
           test -n "$ratchet_line"
-          notes="Автоматична проміжна чернетка збірки main. Це НЕ підтверджена самозбірка: kcc-stage1.wasm зібрано Stage 0, а Stage 1 ще не компілює власний self/kcc.cpp.
+          notes="Автоматичний випуск збірки main. Це НЕ підтверджена самозбірка: kcc-stage1.wasm зібрано Stage 0, а Stage 1 ще не компілює власний self/kcc.cpp.
 
           Коміт: $GITHUB_SHA
 
@@ -234,14 +234,14 @@ jobs:
             here="$(gh api "repos/$GITHUB_REPOSITORY/contents/.github/workflows/ci.yml?ref=$GITHUB_SHA" --jq '.sha')"
             there="$(gh api "repos/$GITHUB_REPOSITORY/contents/.github/workflows/ci.yml?ref=$current_main" --jq '.sha')"
             if [[ -z "$here" || "$here" != "$there" ]]; then
-              echo "::notice::Чернетку пропущено: перевірений коміт $GITHUB_SHA застарів, а workflow на main інший ($current_main)."
+              echo "::notice::Випуск пропущено: перевірений коміт $GITHUB_SHA застарів, а workflow на main інший ($current_main)."
               exit 0
             fi
           fi
 
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$tag" release-assets/* --repo "$GITHUB_REPOSITORY" --clobber
-            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft --title "$title" --notes "$notes"
+            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --title "$title" --notes "$notes"
           else
-            gh release create "$tag" release-assets/* --repo "$GITHUB_REPOSITORY" --draft --title "$title" --notes "$notes" --target "$GITHUB_SHA"
+            gh release create "$tag" release-assets/* --repo "$GITHUB_REPOSITORY" --title "$title" --notes "$notes" --target "$GITHUB_SHA"
           fi
