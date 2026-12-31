@@ -357,7 +357,11 @@ enum Ty {
     TY_CONST_INT_PTR, TY_CONST_UINT_PTR, TY_CONST_BOOL_PTR, TY_CONST_CHAR_PTR,
     TY_INT_REF, TY_UINT_REF, TY_BOOL_REF, TY_CHAR_REF,
     TY_CONST_INT_REF, TY_CONST_UINT_REF, TY_CONST_BOOL_REF, TY_CONST_CHAR_REF,
-    TY_NULLPTR
+    TY_NULLPTR,
+    // Номери структур (TY_STRUCT_BASE..TY_STRUCT_PTR_BASE+MAX_STRUCTS-1) лежать
+    // поза перелічувачами, тож межа тримає весь діапазон у межах enum: інакше
+    // читання такого Ty — невизначена поведінка в C++ (ловить UBSan).
+    TY_LIMIT = 255
 };
 
 // Структура - це Ty з індексом у таблиці structs; вказівник на структуру -
