@@ -144,6 +144,7 @@ struct Lexer {
 Lexer lx;
 Token cur;
 Token nxt;
+Token after_nxt;
 
 void error(const char* msg) {
     print_str("self: рядок ");
@@ -286,7 +287,8 @@ void lex(Token& t) {
 
 void advance() {
     cur = nxt;
-    lex(nxt);
+    nxt = after_nxt;
+    lex(after_nxt);
 }
 
 bool is(const char* s) { return (cur.kind == PUNCT || cur.kind == IDENT) && same(cur.text, s); }
@@ -908,8 +910,9 @@ Ty parse_assign() {
 }
 
 void parse_expr_stmt() {
-    // Окрема інструкція запису або відкидання прочитаного значення: *p = value; / *p;
-    if (accept("*")) {
+    // Відділяємо *p = value; від звичайних виразів, що починаються з *p.
+    if (is("*") && nxt.kind == IDENT && at_assign_op(after_nxt)) {
+        advance();  // *
         Ty pointer = parse_unary();
         Ty target;
         if (pointer == TY_INT_PTR) target = TY_INT;
@@ -917,25 +920,17 @@ void parse_expr_stmt() {
         else if (pointer == TY_CHAR_PTR) target = TY_CHAR;
         else error("операція потребує типізованого вказівника");
 
-        if (accept("=")) {
-            int address = add_local("", TY_INT)->index;
-            emit_local(OP_LOCAL_SET, address);
-            emit_null_check(address);
-            Ty value = parse_assign();
-            convert(value, target);
-            int temp = add_local("", TY_INT)->index;
-            emit_local(OP_LOCAL_SET, temp);
-            emit_local(OP_LOCAL_GET, address);
-            emit_local(OP_LOCAL_GET, temp);
-            emit_i32_store();
-        } else {
-            int address = add_local("", TY_INT)->index;
-            emit_local(OP_LOCAL_SET, address);
-            emit_null_check(address);
-            emit_local(OP_LOCAL_GET, address);
-            emit_i32_load();
-            emit(OP_DROP);
-        }
+        expect("=");
+        int address = add_local("", TY_INT)->index;
+        emit_local(OP_LOCAL_SET, address);
+        emit_null_check(address);
+        Ty value = parse_assign();
+        convert(value, target);
+        int temp = add_local("", TY_INT)->index;
+        emit_local(OP_LOCAL_SET, temp);
+        emit_local(OP_LOCAL_GET, address);
+        emit_local(OP_LOCAL_GET, temp);
+        emit_i32_store();
         return;
     }
     Ty t = parse_assign();
@@ -1351,6 +1346,7 @@ int main() {
     lx.ahead = getchar();
     lx.line = 1;
     lex(nxt);
+    lex(after_nxt);
     advance();
     while (cur.kind != END) parse_function();
     write_module();
