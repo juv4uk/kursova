@@ -345,14 +345,24 @@ struct Local {
     int depth;
 };
 
+struct Global {
+    char name[MAX_TEXT];
+    Ty ty;
+    int index;
+    int initial;
+};
+
 const int MAX_FUNCS = 256;
 const int MAX_TYPES = 64;
 const int MAX_LOCALS = 256;
+const int MAX_GLOBALS = 256;
 const int MAX_LOOPS = 32;
 
 Func funcs[MAX_FUNCS];
 int nfuncs = 0;
 bool seen_own = false;  // імпорти мають іти до першої власної функції: вони перші в нумерації
+Global globals[MAX_GLOBALS];
+int nglobals = 0;
 FuncType types[MAX_TYPES];
 int ntypes = 0;
 
@@ -382,6 +392,12 @@ int type_index(int nparams, bool result) {
 int find_func(const char* name) {
     for (int i = 0; i < nfuncs; ++i)
         if (same(funcs[i].name, name)) return i;
+    return -1;
+}
+
+int find_global(const char* name) {
+    for (int i = 0; i < nglobals; ++i)
+        if (same(globals[i].name, name)) return i;
     return -1;
 }
 
@@ -438,6 +454,8 @@ enum Op {
     OP_LOCAL_GET = 0x20,
     OP_LOCAL_SET = 0x21,
     OP_LOCAL_TEE = 0x22,
+    OP_GLOBAL_GET = 0x23,
+    OP_GLOBAL_SET = 0x24,
     OP_I32_CONST = 0x41,
     OP_I32_EQZ = 0x45,
     OP_I32_EQ = 0x46,
@@ -465,6 +483,11 @@ void emit_const(int v) {
 }
 
 void emit_local(int op, int index) {
+    emit(op);
+    buf_uleb(*code, static_cast<unsigned>(index));
+}
+
+void emit_global(int op, int index) {
     emit(op);
     buf_uleb(*code, static_cast<unsigned>(index));
 }
@@ -554,6 +577,19 @@ Ty inc_dec(Local* l, bool increment, bool prefix) {
     return l->ty;
 }
 
+Ty inc_dec_global(int index, bool increment, bool prefix) {
+    Global* g = &globals[index];
+    if (g->ty != TY_INT && g->ty != TY_CHAR) error("++/-- лише для int або char");
+    emit_global(OP_GLOBAL_GET, g->index);
+    if (!prefix) emit_global(OP_GLOBAL_GET, g->index);
+    emit_const(1);
+    emit(increment ? OP_I32_ADD : OP_I32_SUB);
+    if (g->ty == TY_CHAR) convert(TY_INT, TY_CHAR);
+    emit_global(OP_GLOBAL_SET, g->index);
+    if (prefix) emit_global(OP_GLOBAL_GET, g->index);
+    return g->ty;
+}
+
 Ty parse_primary() {
     if (cur.kind == NUMBER || cur.kind == CHAR) {
         emit_const(cur.value);
@@ -579,15 +615,29 @@ Ty parse_primary() {
             if (f < 0) error("функцію не оголошено");
             return parse_call(f);
         }
-        Local* l = local_named();
-        advance();
-        if (is("++") || is("--")) {
-            bool inc = is("++");
+        Local* l = find_local(cur.text);
+        if (l) {
             advance();
-            return inc_dec(l, inc, false);
+            if (is("++") || is("--")) {
+                bool inc = is("++");
+                advance();
+                return inc_dec(l, inc, false);
+            }
+            emit_local(OP_LOCAL_GET, l->index);
+            return l->ty;
         }
-        emit_local(OP_LOCAL_GET, l->index);
-        return l->ty;
+        int g = find_global(cur.text);
+        if (g >= 0) {
+            advance();
+            if (is("++") || is("--")) {
+                bool inc = is("++");
+                advance();
+                return inc_dec_global(g, inc, false);
+            }
+            emit_global(OP_GLOBAL_GET, globals[g].index);
+            return globals[g].ty;
+        }
+        error("змінну не оголошено");
     }
     error("очікувався вираз");
     return TY_VOID;
@@ -615,9 +665,18 @@ Ty parse_unary() {
     if (is("++") || is("--")) {
         bool inc = is("++");
         advance();
-        Local* l = local_named();
-        advance();
-        return inc_dec(l, inc, true);
+        if (cur.kind != IDENT) error("очікувалась змінна");
+        Local* l = find_local(cur.text);
+        if (l) {
+            advance();
+            return inc_dec(l, inc, true);
+        }
+        int g = find_global(cur.text);
+        if (g >= 0) {
+            advance();
+            return inc_dec_global(g, inc, true);
+        }
+        error("змінну не оголошено");
     }
     return parse_primary();
 }
@@ -712,23 +771,47 @@ bool at_assign_op(const Token& t) {
 // x = v, x += v ...: значення присвоєння лишається на стеку (local.tee).
 Ty parse_assign() {
     if (cur.kind == IDENT && at_assign_op(nxt)) {
-        Local* l = local_named();
-        advance();
-        bool plain = is("=");
-        int op = arith_op(cur.text);
-        advance();
-        if (!plain) {
-            if (l->ty != TY_INT && l->ty != TY_CHAR)
-                error("складене присвоєння лише для int або char");
-            emit_local(OP_LOCAL_GET, l->index);
+        Local* l = find_local(cur.text);
+        if (l) {
+            advance();
+            bool plain = is("=");
+            int op = arith_op(cur.text);
+            advance();
+            if (!plain) {
+                if (l->ty != TY_INT && l->ty != TY_CHAR)
+                    error("складене присвоєння лише для int або char");
+                emit_local(OP_LOCAL_GET, l->index);
+            }
+            convert(parse_assign(), plain ? l->ty : TY_INT);
+            if (!plain) {
+                emit(op);
+                if (l->ty == TY_CHAR) convert(TY_INT, TY_CHAR);
+            }
+            emit_local(OP_LOCAL_TEE, l->index);
+            return l->ty;
         }
-        convert(parse_assign(), plain ? l->ty : TY_INT);
-        if (!plain) {
-            emit(op);
-            if (l->ty == TY_CHAR) convert(TY_INT, TY_CHAR);
+        int g = find_global(cur.text);
+        if (g >= 0) {
+            Global* v = &globals[g];
+            advance();
+            bool plain = is("=");
+            int op = arith_op(cur.text);
+            advance();
+            if (!plain) {
+                if (v->ty != TY_INT && v->ty != TY_CHAR)
+                    error("складене присвоєння лише для int або char");
+                emit_global(OP_GLOBAL_GET, v->index);
+            }
+            convert(parse_assign(), plain ? v->ty : TY_INT);
+            if (!plain) {
+                emit(op);
+                if (v->ty == TY_CHAR) convert(TY_INT, TY_CHAR);
+            }
+            emit_global(OP_GLOBAL_SET, v->index);
+            emit_global(OP_GLOBAL_GET, v->index);
+            return v->ty;
         }
-        emit_local(OP_LOCAL_TEE, l->index);
-        return l->ty;
+        error("змінну не оголошено");
     }
     return parse_or();
 }
@@ -883,6 +966,7 @@ void parse_stmt() {
 
 // Оголошення функції: нове чи те саме, що вже було (прототип).
 int declare_func(const char* name, Ty ret, int nparams, Ty* params, bool imported) {
+    if (find_global(name) >= 0) error("ім'я функції вже використано змінною");
     int f = find_func(name);
     if (f >= 0) {
         Func* old = &funcs[f];
@@ -909,6 +993,46 @@ int declare_func(const char* name, Ty ret, int nparams, Ty* params, bool importe
     return f;
 }
 
+void parse_global_decl(Ty ty, char* first_name) {
+    if (ty == TY_VOID) error("глобальна змінна не може мати тип void");
+    char name[MAX_TEXT];
+    copy_str(name, first_name, MAX_TEXT);
+    for (;;) {
+        if (find_func(name) >= 0 || find_global(name) >= 0)
+            error("глобальну змінну вже оголошено");
+        if (nglobals == MAX_GLOBALS) error("забагато глобальних змінних");
+        int initial = 0;
+        if (accept("=")) {
+            bool negative = accept("-");
+            if (cur.kind == NUMBER || cur.kind == CHAR) {
+                initial = cur.value;
+                advance();
+            } else if (accept("true")) {
+                initial = 1;
+            } else if (accept("false")) {
+                initial = 0;
+            } else {
+                error("початкове значення глобальної змінної має бути сталим");
+            }
+            if (negative) initial = -initial;
+        }
+        if (ty == TY_BOOL) initial = initial != 0;
+        if (ty == TY_CHAR) {
+            initial &= 255;
+            if (initial & 128) initial -= 256;
+        }
+        Global* g = &globals[nglobals];
+        copy_str(g->name, name, MAX_TEXT);
+        g->ty = ty;
+        g->index = nglobals;
+        g->initial = initial;
+        ++nglobals;
+        if (!accept(",")) break;
+        expect_ident(name);
+    }
+    expect(";");
+}
+
 void parse_function() {
     bool imported = false;
     if (accept("extern")) {
@@ -919,6 +1043,11 @@ void parse_function() {
     Ty ret = parse_type();
     char name[MAX_TEXT];
     expect_ident(name);
+    if (!is("(")) {
+        if (imported) error("extern \"C\" підтримується лише для функцій");
+        parse_global_decl(ret, name);
+        return;
+    }
     expect("(");
     Ty params[MAX_PARAMS];
     char pnames[MAX_PARAMS][MAX_TEXT];
@@ -1042,6 +1171,20 @@ void write_module() {
     buf_byte(sec, 0x00);
     buf_uleb(sec, 1u);
     buf_section(out, 5, sec);
+
+    // 6: змінні рівня модуля (глобальні int, bool і char).
+    if (nglobals > 0) {
+        sec.len = 0;
+        buf_uleb(sec, static_cast<unsigned>(nglobals));
+        for (int i = 0; i < nglobals; ++i) {
+            buf_byte(sec, 0x7f);  // i32
+            buf_byte(sec, 0x01);  // mutable
+            buf_byte(sec, 0x41);  // i32.const
+            buf_sleb(sec, globals[i].initial);
+            buf_byte(sec, 0x0b);  // end
+        }
+        buf_section(out, 6, sec);
+    }
 
     // 7: експорт main і memory
     sec.len = 0;
