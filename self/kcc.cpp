@@ -515,7 +515,7 @@ Local* find_local(const char* name) {
     return nullptr;
 }
 
-Local* add_local(const char* name, Ty ty, bool is_const = false) {
+Local* add_local(const char* name, Ty ty, bool is_const) {
     for (int i = nlocals - 1; i >= 0 && locals[i].depth == scope_depth; --i)
         if (name[0] && same(locals[i].name, name)) error("змінну вже оголошено в цій області");
     if (nlocals == MAX_LOCALS) error("забагато змінних");
@@ -545,7 +545,7 @@ bool at_type() {
            (cur.kind == IDENT && find_enum_type(cur.text) >= 0);
 }
 
-Ty parse_type(bool* object_const = nullptr) {
+Ty parse_type(bool* object_const) {
     bool qualified = accept("const");
     Ty base;
     if (accept("unsigned")) {
@@ -869,7 +869,7 @@ Ty parse_primary() {
     }
     if (accept("static_cast")) {
         expect("<");
-        Ty target = parse_type();
+        Ty target = parse_type(nullptr);
         expect(">");
         expect("(");
         Ty value = parse_assign();
