@@ -30,5 +30,6 @@ int main() {
     if (counter != 43) return 4;
     int next_value = *pointer + 1;
     if (next_value != 44) return 5;
+    *pointer + 1;  // звичайний вираз, не присвоєння
     return 0;
 }

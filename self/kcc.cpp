@@ -5,8 +5,9 @@
 //
 // За Віртом: один прохід. Парсер одразу пише код wasm, дерева розбору немає.
 // Зараз мова stage 1 — int, bool, char, типізовані вказівники й void;
-// глобальні значення в лінійній пам'яті; адреса глобального скаляра через &
-// та читання через *. Запис через * і динамічна пам'ять ще не підтримані.
+// локальні кадри та глобальні скаляри в лінійній пам'яті; адреса локального
+// чи глобального скаляра через &, читання й запис через *. Динамічна купа
+// та арифметика вказівників ще не підтримані.
 // Ця сама програма — правильний C++, тож g++ теж її збирає: так перевіряємо,
 // що stage 1 у wasm і в рідній збірці дає ті самі байти.
 extern "C" int getchar();
@@ -132,6 +133,7 @@ struct Token {
     Kind kind;
     int line;
     int value;
+    bool unsigned_literal;
     char text[MAX_TEXT];
 };
 
@@ -144,6 +146,7 @@ struct Lexer {
 Lexer lx;
 Token cur;
 Token nxt;
+Token after_nxt;
 
 void error(const char* msg) {
     print_str("self: рядок ");
@@ -167,6 +170,14 @@ void next_char() {
 
 bool is_letter(int c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'; }
 bool is_digit(int c) { return c >= '0' && c <= '9'; }
+bool is_hex_digit(int c) {
+    return is_digit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+}
+int hex_value(int c) {
+    if (is_digit(c)) return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    return c - 'A' + 10;
+}
 
 void skip_space() {
     for (;;) {
@@ -214,15 +225,16 @@ bool pair(int a, int b) {
     switch (a) {
         case '=':
         case '!':
-        case '<':
-        case '>':
         case '*':
         case '/':
         case '%': return b == '=';
+        case '<':
+        case '>': return b == '=' || b == a;
         case '+': return b == '=' || b == '+';
         case '-': return b == '=' || b == '-' || b == '>';
         case '&':
-        case '|': return b == a;
+        case '|': return b == a || b == '=';
+        case '^': return b == '=';
         default: return false;
     }
 }
@@ -231,6 +243,7 @@ void lex(Token& t) {
     skip_space();
     t.line = lx.line;
     t.value = 0;
+    t.unsigned_literal = false;
     t.text[0] = '\0';
     if (lx.ch == -1) {
         t.kind = END;
@@ -244,8 +257,24 @@ void lex(Token& t) {
     }
     if (is_digit(lx.ch)) {
         int v = 0;
-        while (is_digit(lx.ch)) {
-            v = v * 10 + (lx.ch - '0');
+        bool hex = lx.ch == '0' && (lx.ahead == 'x' || lx.ahead == 'X');
+        if (hex) {
+            take(t);
+            take(t);
+            if (!is_hex_digit(lx.ch)) error("після 0x очікувалась шістнадцяткова цифра");
+            while (is_hex_digit(lx.ch)) {
+                if (v > 0x07ffffff) error("шістнадцятковий літерал не влазить у int");
+                v = v * 16 + hex_value(lx.ch);
+                take(t);
+            }
+        } else {
+            while (is_digit(lx.ch)) {
+                v = v * 10 + (lx.ch - '0');
+                take(t);
+            }
+        }
+        if (lx.ch == 'u' || lx.ch == 'U') {
+            t.unsigned_literal = true;
             take(t);
         }
         t.text[t.value] = '\0';
@@ -280,13 +309,17 @@ void lex(Token& t) {
     t.kind = PUNCT;
     int first = lx.ch;
     take(t);
-    if (pair(first, lx.ch)) take(t);
+    if (pair(first, lx.ch)) {
+        take(t);
+        if ((first == '<' || first == '>') && lx.ch == '=') take(t);
+    }
     t.text[t.value] = '\0';
 }
 
 void advance() {
     cur = nxt;
-    lex(nxt);
+    nxt = after_nxt;
+    lex(after_nxt);
 }
 
 bool is(const char* s) { return (cur.kind == PUNCT || cur.kind == IDENT) && same(cur.text, s); }
@@ -318,9 +351,109 @@ void expect_ident(char* out) {
 
 // ------------------------------------------------------------ типи й символи
 
-enum Ty { TY_VOID, TY_INT, TY_BOOL, TY_CHAR, TY_INT_PTR, TY_BOOL_PTR, TY_CHAR_PTR, TY_NULLPTR };
+enum Ty {
+    TY_VOID, TY_INT, TY_UINT, TY_BOOL, TY_CHAR,
+    TY_INT_PTR, TY_UINT_PTR, TY_BOOL_PTR, TY_CHAR_PTR,
+    TY_CONST_INT_PTR, TY_CONST_UINT_PTR, TY_CONST_BOOL_PTR, TY_CONST_CHAR_PTR,
+    TY_INT_REF, TY_UINT_REF, TY_BOOL_REF, TY_CHAR_REF,
+    TY_CONST_INT_REF, TY_CONST_UINT_REF, TY_CONST_BOOL_REF, TY_CONST_CHAR_REF,
+    TY_NULLPTR,
+    // Номери структур (TY_STRUCT_BASE..TY_STRUCT_PTR_BASE+MAX_STRUCTS-1) лежать
+    // поза перелічувачами, тож межа тримає весь діапазон у межах enum: інакше
+    // читання такого Ty — невизначена поведінка в C++ (ловить UBSan).
+    TY_LIMIT = 600
+};
 
-bool is_pointer(Ty t) { return t == TY_INT_PTR || t == TY_BOOL_PTR || t == TY_CHAR_PTR; }
+// Структура - це Ty з індексом у таблиці structs; вказівник на структуру -
+// окремий діапазон. Так тип лишається одним значенням Ty, як і решта.
+const int TY_STRUCT_BASE = 100;
+const int TY_STRUCT_PTR_BASE = 200;
+const int TY_STRUCT_REF_BASE = 300;        // T& для структури
+const int TY_CONST_STRUCT_REF_BASE = 400;  // const T& для структури
+const int TY_ARRAY_BASE = 500;             // масиви (елемент і кількість)
+
+bool is_struct(Ty t) { return t >= TY_STRUCT_BASE && t < TY_STRUCT_PTR_BASE; }
+bool is_struct_ptr(Ty t) { return t >= TY_STRUCT_PTR_BASE && t < TY_STRUCT_REF_BASE; }
+bool is_struct_ref(Ty t) { return t >= TY_STRUCT_REF_BASE && t < TY_CONST_STRUCT_REF_BASE; }
+bool is_const_struct_ref(Ty t) { return t >= TY_CONST_STRUCT_REF_BASE && t < TY_ARRAY_BASE; }
+
+Ty struct_ptr_ty(int i);
+int struct_index(Ty t);
+// Посилання T& зберігається як адреса об'єкта й розіменовується неявно.
+bool is_reference(Ty t) {
+    return t == TY_INT_REF || t == TY_UINT_REF || t == TY_BOOL_REF || t == TY_CHAR_REF ||
+           t == TY_CONST_INT_REF || t == TY_CONST_UINT_REF ||
+           t == TY_CONST_BOOL_REF || t == TY_CONST_CHAR_REF ||
+           is_struct_ref(t) || is_const_struct_ref(t);
+}
+
+bool is_const_reference(Ty t) {
+    return t == TY_CONST_INT_REF || t == TY_CONST_UINT_REF ||
+           t == TY_CONST_BOOL_REF || t == TY_CONST_CHAR_REF || is_const_struct_ref(t);
+}
+
+Ty ref_target(Ty t) {
+    if (t == TY_INT_REF || t == TY_CONST_INT_REF) return TY_INT;
+    if (t == TY_UINT_REF || t == TY_CONST_UINT_REF) return TY_UINT;
+    if (t == TY_BOOL_REF || t == TY_CONST_BOOL_REF) return TY_BOOL;
+    if (t == TY_CHAR_REF || t == TY_CONST_CHAR_REF) return TY_CHAR;
+    if (is_struct_ref(t)) return static_cast<Ty>(TY_STRUCT_BASE + (t - TY_STRUCT_REF_BASE));
+    if (is_const_struct_ref(t)) return static_cast<Ty>(TY_STRUCT_BASE + (t - TY_CONST_STRUCT_REF_BASE));
+    return TY_VOID;
+}
+
+Ty ref_of(Ty base, bool referent_const) {
+    if (base == TY_INT) return referent_const ? TY_CONST_INT_REF : TY_INT_REF;
+    if (base == TY_UINT) return referent_const ? TY_CONST_UINT_REF : TY_UINT_REF;
+    if (base == TY_BOOL) return referent_const ? TY_CONST_BOOL_REF : TY_BOOL_REF;
+    if (base == TY_CHAR) return referent_const ? TY_CONST_CHAR_REF : TY_CHAR_REF;
+    if (is_struct(base)) {
+        if (referent_const) return static_cast<Ty>(TY_CONST_STRUCT_REF_BASE + (base - TY_STRUCT_BASE));
+        return static_cast<Ty>(TY_STRUCT_REF_BASE + (base - TY_STRUCT_BASE));
+    }
+    if (base == TY_VOID) error("посилання на void не підтримується");
+    error("такий тип у посиланні поки не підтримується");
+    return TY_VOID;
+}
+
+bool is_pointer(Ty t) {
+    return t == TY_INT_PTR || t == TY_UINT_PTR || t == TY_BOOL_PTR || t == TY_CHAR_PTR ||
+           t == TY_CONST_INT_PTR || t == TY_CONST_UINT_PTR ||
+           t == TY_CONST_BOOL_PTR || t == TY_CONST_CHAR_PTR || is_struct_ptr(t);
+}
+
+bool is_const_pointer(Ty t) {
+    return t == TY_CONST_INT_PTR || t == TY_CONST_UINT_PTR ||
+           t == TY_CONST_BOOL_PTR || t == TY_CONST_CHAR_PTR;
+}
+
+Ty pointer_base_type(Ty t) {
+    if (t == TY_INT_PTR || t == TY_CONST_INT_PTR) return TY_INT;
+    if (t == TY_UINT_PTR || t == TY_CONST_UINT_PTR) return TY_UINT;
+    if (t == TY_BOOL_PTR || t == TY_CONST_BOOL_PTR) return TY_BOOL;
+    if (t == TY_CHAR_PTR || t == TY_CONST_CHAR_PTR) return TY_CHAR;
+    error("очікувався типізований вказівник");
+    return TY_VOID;
+}
+
+Ty make_pointer_type(Ty base, bool pointee_const) {
+    if (base == TY_INT) return pointee_const ? TY_CONST_INT_PTR : TY_INT_PTR;
+    if (base == TY_UINT) return pointee_const ? TY_CONST_UINT_PTR : TY_UINT_PTR;
+    if (base == TY_BOOL) return pointee_const ? TY_CONST_BOOL_PTR : TY_BOOL_PTR;
+    if (base == TY_CHAR) return pointee_const ? TY_CONST_CHAR_PTR : TY_CHAR_PTR;
+    if (is_struct(base)) {
+        if (pointee_const) error("вказівник на const-структуру поки не підтримується");
+        return struct_ptr_ty(struct_index(base));
+    }
+    error("вказівник на цей тип поки не підтримується");
+    return TY_VOID;
+}
+
+bool compatible_pointer_types(Ty a, Ty b) {
+    if (is_struct_ptr(a) || is_struct_ptr(b))
+        return is_struct_ptr(a) && is_struct_ptr(b) && struct_index(a) == struct_index(b);
+    return is_pointer(a) && is_pointer(b) && pointer_base_type(a) == pointer_base_type(b);
+}
 
 const int MAX_PARAMS = 16;
 
@@ -345,6 +478,7 @@ struct Local {
     Ty ty;
     int index;
     int depth;
+    bool is_const;
 };
 
 struct Global {
@@ -352,12 +486,118 @@ struct Global {
     Ty ty;
     int address;
     int initial;
+    bool is_const;
 };
+
+struct EnumType {
+    char name[MAX_TEXT];
+};
+
+struct EnumConstant {
+    char name[MAX_TEXT];
+    int value;
+};
+
+const int MAX_STRUCTS = 32;
+const int MAX_FIELDS = 16;
+
+// Поле структури: ім'я, тип і зміщення від початку (вже з вирівнюванням).
+struct Field {
+    char name[MAX_TEXT];
+    Ty ty;
+    int offset;
+};
+
+struct StructType {
+    char name[MAX_TEXT];
+    int nfields;
+    Field fields[MAX_FIELDS];
+    int size;
+    int align;
+};
+
+StructType structs[MAX_STRUCTS];
+int nstructs = 0;
+
+int find_struct(const char* name) {
+    for (int i = 0; i < nstructs; ++i)
+        if (same(structs[i].name, name)) return i;
+    return -1;
+}
+
+// Масив - теж Ty з індексом у таблиці arrays (як структури): елемент і
+// кількість. Розмір - count * sizeof(elem), вирівнювання - від елемента.
+const int MAX_ARRAYS = 64;
+
+struct ArrayType {
+    Ty elem;
+    int count;
+};
+
+ArrayType array_types[MAX_ARRAYS];
+int narrays = 0;
+
+bool is_array(Ty t) { return t >= TY_ARRAY_BASE; }
+int array_index(Ty t) { return static_cast<int>(t) - TY_ARRAY_BASE; }
+Ty array_elem(Ty t) { return array_types[array_index(t)].elem; }
+int array_count(Ty t) { return array_types[array_index(t)].count; }
+
+Ty array_ty(Ty elem, int count) {
+    for (int i = 0; i < narrays; ++i)
+        if (array_types[i].elem == elem && array_types[i].count == count)
+            return static_cast<Ty>(TY_ARRAY_BASE + i);
+    if (narrays == MAX_ARRAYS) error("забагато типів масивів");
+    array_types[narrays].elem = elem;
+    array_types[narrays].count = count;
+    return static_cast<Ty>(TY_ARRAY_BASE + narrays++);
+}
+
+Ty struct_ty(int i) { return static_cast<Ty>(TY_STRUCT_BASE + i); }
+Ty struct_ptr_ty(int i) { return static_cast<Ty>(TY_STRUCT_PTR_BASE + i); }
+
+int struct_index(Ty t) {
+    if (is_struct_ptr(t)) return static_cast<int>(t) - TY_STRUCT_PTR_BASE;
+    return static_cast<int>(t) - TY_STRUCT_BASE;
+}
+
+// Розмір і вирівнювання як у Stage 0 (src/types.hpp): int і вказівник - 4,
+// bool і char - 1, структура - свої size/align.
+int size_of(Ty t) {
+    if (is_array(t)) return array_count(t) * size_of(array_elem(t));
+    if (is_struct(t)) return structs[struct_index(t)].size;
+    if (is_struct_ptr(t)) return 4;
+    if (t == TY_BOOL || t == TY_CHAR) return 1;
+    return 4;
+}
+
+int align_of(Ty t) {
+    if (is_array(t)) return align_of(array_elem(t));
+    if (is_struct(t)) return structs[struct_index(t)].align;
+    if (is_struct_ptr(t)) return 4;
+    if (t == TY_BOOL || t == TY_CHAR) return 1;
+    return 4;
+}
+
+int field_index(int si, const char* name) {
+    for (int i = 0; i < structs[si].nfields; ++i)
+        if (same(structs[si].fields[i].name, name)) return i;
+    return -1;
+}
 
 const int MAX_FUNCS = 256;
 const int MAX_TYPES = 64;
 const int MAX_LOCALS = 256;
 const int MAX_GLOBALS = 256;
+const int MAX_ENUM_TYPES = 32;
+const int MAX_ENUM_CONSTANTS = 256;
+const int MAX_SWITCH_CASES = 64;
+// Глобальні дані лежать у лінійній пам'яті від адреси 4; стек росте вниз і
+// не заходить нижче STACK_MIN_ADDRESS. Структури в глобальних змінних
+// займають свій розмір, тож межа - стала, а не 4 + nglobals * 4.
+const int GLOBAL_DATA_MAX = 4096;
+const int STACK_MIN_ADDRESS = 4 + GLOBAL_DATA_MAX;
+int global_bytes = 0;
+char gdata[GLOBAL_DATA_MAX];
 const int MAX_LOOPS = 32;
 
 Func funcs[MAX_FUNCS];
@@ -365,17 +605,27 @@ int nfuncs = 0;
 bool seen_own = false;  // імпорти мають іти до першої власної функції: вони перші в нумерації
 Global globals[MAX_GLOBALS];
 int nglobals = 0;
+EnumType enum_types[MAX_ENUM_TYPES];
+int nenum_types = 0;
+EnumConstant enum_constants[MAX_ENUM_CONSTANTS];
+int nenum_constants = 0;
 FuncType types[MAX_TYPES];
 int ntypes = 0;
 
 Local locals[MAX_LOCALS];
 int nlocals = 0;
-int next_index = 0;  // наступний номер локалі wasm
+int next_index = 0;  // кількість слотів кадру для параметрів і змінних
 int scope_depth = 0;
+const int MAX_WASM_TEMPS = 1024;
+int wasm_temp_base = 0;
+int wasm_temp_count = 0;
+int frame_base_local = 0;
+int function_return_label = 0;
 
 // Мітки break/continue як абсолютна глибина блоку; br бере відносну.
-int brk_label[MAX_LOOPS];
-int cont_label[MAX_LOOPS];
+int brk_label[MAX_LOOPS];  // стек найближчих циклів і switch для break
+int cont_label[MAX_LOOPS]; // лише цикли для continue
+int nbreaks = 0;
 int nloops = 0;
 int depth = 0;
 
@@ -403,22 +653,43 @@ int find_global(const char* name) {
     return -1;
 }
 
+int find_enum_type(const char* name) {
+    for (int i = 0; i < nenum_types; ++i)
+        if (same(enum_types[i].name, name)) return i;
+    return -1;
+}
+
+int find_enum_constant(const char* name) {
+    for (int i = 0; i < nenum_constants; ++i)
+        if (same(enum_constants[i].name, name)) return i;
+    return -1;
+}
+
 Local* find_local(const char* name) {
     for (int i = nlocals - 1; i >= 0; --i)
         if (same(locals[i].name, name)) return &locals[i];
     return nullptr;
 }
 
-Local* add_local(const char* name, Ty ty) {
+Local* add_local(const char* name, Ty ty, bool is_const) {
     for (int i = nlocals - 1; i >= 0 && locals[i].depth == scope_depth; --i)
         if (name[0] && same(locals[i].name, name)) error("змінну вже оголошено в цій області");
     if (nlocals == MAX_LOCALS) error("забагато змінних");
     Local* l = &locals[nlocals++];
     copy_str(l->name, name, MAX_TEXT);
     l->ty = ty;
-    l->index = next_index++;
+    l->index = next_index;
+    int slots = (size_of(ty) + 3) / 4;
+    if (slots < 1) slots = 1;
+    next_index += slots;
     l->depth = scope_depth;
+    l->is_const = is_const;
     return l;
+}
+
+int alloc_temp() {
+    if (wasm_temp_count == MAX_WASM_TEMPS) error("забагато тимчасових значень");
+    return wasm_temp_base + wasm_temp_count++;
 }
 
 void open_scope() { scope_depth++; }
@@ -428,25 +699,57 @@ void close_scope() {
     scope_depth--;
 }
 
-bool at_type() { return is("int") || is("bool") || is("char") || is("void"); }
+bool at_type() {
+    return is("const") || is("int") || is("unsigned") || is("bool") || is("char") || is("void") ||
+           is("struct") ||
+           (cur.kind == IDENT && (find_enum_type(cur.text) >= 0 || find_struct(cur.text) >= 0));
+}
 
-Ty parse_type() {
+Ty parse_type(bool* object_const) {
+    bool qualified = accept("const");
     Ty base;
-    if (accept("int")) base = TY_INT;
+    if (accept("unsigned")) {
+        accept("int");
+        base = TY_UINT;
+    }
+    else if (accept("int")) base = TY_INT;
     else if (accept("bool")) base = TY_BOOL;
     else if (accept("char")) base = TY_CHAR;
     else if (accept("void")) base = TY_VOID;
-    else {
+    else if (cur.kind == IDENT && find_enum_type(cur.text) >= 0) {
+        advance();
+        base = TY_INT;  // enum зберігається як i32; імена значень лишаються сталими.
+    }
+    else if (accept("struct")) {
+        char sname[MAX_TEXT];
+        expect_ident(sname);
+        int si = find_struct(sname);
+        if (si < 0) error("невідома структура");
+        base = struct_ty(si);
+    }
+    else if (cur.kind == IDENT && find_struct(cur.text) >= 0) {
+        base = struct_ty(find_struct(cur.text));
+        advance();
+    } else {
         error("очікувався тип");
         return TY_VOID;
     }
+    if (accept("const")) {
+        if (qualified) error("const повторюється в типі");
+        qualified = true;
+    }
+    if (accept("&")) {
+        if (accept("&")) error("rvalue-посилання не підтримуються");
+        if (accept("*")) error("посилання на вказівник поки не підтримується");
+        if (object_const) *object_const = qualified;
+        return ref_of(base, qualified);
+    }
     if (accept("*")) {
         if (accept("*")) error("багаторівневі вказівники поки не підтримуються");
-        if (base == TY_INT) return TY_INT_PTR;
-        if (base == TY_BOOL) return TY_BOOL_PTR;
-        if (base == TY_CHAR) return TY_CHAR_PTR;
-        error("вказівник на void поки не підтримується");
+        if (object_const) *object_const = false;
+        return make_pointer_type(base, qualified);
     }
+    if (object_const) *object_const = qualified;
     return base;
 }
 
@@ -467,6 +770,8 @@ enum Op {
     OP_LOCAL_GET = 0x20,
     OP_LOCAL_SET = 0x21,
     OP_LOCAL_TEE = 0x22,
+    OP_GLOBAL_GET = 0x23,
+    OP_GLOBAL_SET = 0x24,
     OP_I32_LOAD = 0x28,
     OP_I32_STORE = 0x36,
     OP_I32_CONST = 0x41,
@@ -474,15 +779,30 @@ enum Op {
     OP_I32_EQ = 0x46,
     OP_I32_NE = 0x47,
     OP_I32_LT_S = 0x48,
+    OP_I32_LT_U = 0x49,
     OP_I32_GT_S = 0x4a,
+    OP_I32_GT_U = 0x4b,
     OP_I32_LE_S = 0x4c,
+    OP_I32_LE_U = 0x4d,
     OP_I32_GE_S = 0x4e,
+    OP_I32_GE_U = 0x4f,
     OP_I32_ADD = 0x6a,
     OP_I32_SUB = 0x6b,
     OP_I32_MUL = 0x6c,
     OP_I32_DIV_S = 0x6d,
+    OP_I32_DIV_U = 0x6e,
     OP_I32_REM_S = 0x6f,
-    OP_I32_EXTEND8_S = 0xc0
+    OP_I32_REM_U = 0x70,
+    OP_I32_AND = 0x71,
+    OP_I32_OR = 0x72,
+    OP_I32_XOR = 0x73,
+    OP_I32_SHL = 0x74,
+    OP_I32_SHR_S = 0x75,
+    OP_I32_SHR_U = 0x76,
+    OP_I32_EXTEND8_S = 0xc0,
+    OP_I32_LOAD8_S = 0x2c,
+    OP_I32_LOAD8_U = 0x2d,
+    OP_I32_STORE8 = 0x3a
 };
 
 const int BLOCK_EMPTY = 0x40;
@@ -512,9 +832,63 @@ void emit_i32_store() {
     buf_uleb(*code, 0u);
 }
 
+// Поле структури: char і bool займають 1 байт (як у Stage 0), тож їх
+// читає й пише байтова інструкція, а не i32.load/i32.store на 4 байти.
+void emit_field_load(Ty t) {
+    if (t == TY_CHAR) {
+        emit(OP_I32_LOAD8_S);
+        buf_uleb(*code, 0u);
+        buf_uleb(*code, 0u);
+    } else if (t == TY_BOOL) {
+        emit(OP_I32_LOAD8_U);
+        buf_uleb(*code, 0u);
+        buf_uleb(*code, 0u);
+    } else {
+        emit_i32_load();
+    }
+}
+
+void emit_field_store(Ty t) {
+    if (t == TY_CHAR || t == TY_BOOL) {
+        emit(OP_I32_STORE8);
+        buf_uleb(*code, 0u);
+        buf_uleb(*code, 0u);
+    } else {
+        emit_i32_store();
+    }
+}
+
+void emit_wasm_global_get(int index) {
+    emit(OP_GLOBAL_GET);
+    buf_uleb(*code, static_cast<unsigned>(index));
+}
+
+void emit_wasm_global_set(int index) {
+    emit(OP_GLOBAL_SET);
+    buf_uleb(*code, static_cast<unsigned>(index));
+}
+
+const int STACK_POINTER_GLOBAL = 0;
+const int HEAP_GLOBAL = 1;  // початок купи: росте вгору від даних, стек — вниз від 65536
+
+void emit_local_address(int slot) {
+    emit_wasm_global_get(STACK_POINTER_GLOBAL);
+    emit_const(slot * 4);
+    emit(OP_I32_ADD);
+}
+
+void emit_local_load(int slot, Ty type) {
+    emit_local_address(slot);
+    emit_i32_load();
+    if (type == TY_CHAR) emit(OP_I32_EXTEND8_S);
+}
+
 void emit_global_get(int index) {
     emit_const(globals[index].address);
     emit_i32_load();
+    // char-глобальна лежить у 4-байтовому слоті, але через char* у неї пишуть
+    // один байт (STORE8): читаємо зі знаковим розширенням, як і локальні.
+    if (globals[index].ty == TY_CHAR) emit(OP_I32_EXTEND8_S);
 }
 
 void open_block(int op, int type) {
@@ -540,6 +914,14 @@ void emit_null_check(int address_index) {
     close_block();
 }
 
+void emit_runtime_error(int error_code) {
+    int runtime_error = find_func("kcc_runtime_error");
+    if (runtime_error < 0) error("немає імпорту kcc_runtime_error");
+    emit_const(error_code);
+    emit(OP_CALL);
+    buf_uleb(*code, static_cast<unsigned>(runtime_error));
+}
+
 void emit_br(int op, int label) {
     emit(op);
     buf_uleb(*code, static_cast<unsigned>(depth - 1 - label));
@@ -548,7 +930,8 @@ void emit_br(int op, int label) {
 // Значення на стеку -> bool (0/1), якщо воно ще не bool.
 void to_bool(Ty t) {
     if (t == TY_VOID) error("вираз типу void не має значення");
-    if (t == TY_INT || is_pointer(t) || t == TY_NULLPTR) {
+    if (is_struct(t)) error("структура за значенням поки не підтримується");
+    if (t == TY_INT || t == TY_UINT || is_pointer(t) || t == TY_NULLPTR) {
         emit_const(0);
         emit(OP_I32_NE);
     }
@@ -556,16 +939,20 @@ void to_bool(Ty t) {
 
 void convert(Ty from, Ty to) {
     if (from == TY_VOID) error("вираз типу void не має значення");
+    if (is_struct(from) || is_struct(to)) error("структура за значенням поки не підтримується");
+    if (is_reference(from) || is_reference(to)) error("посилання не можна використати як значення");
     if (from == TY_NULLPTR) {
         if (is_pointer(to)) return;
         error("nullptr дозволено лише як вказівникове значення");
     }
     if (is_pointer(from) || is_pointer(to)) {
-        if (from == to) return;
+        if (compatible_pointer_types(from, to) &&
+            (is_const_pointer(to) || !is_const_pointer(from))) return;
         if (is_pointer(from) && !is_pointer(to))
             error("вказівник не можна використовувати як число");
-        error("несумісні типи вказівників");
+        error("несумісні типи вказівників або втрата const");
     }
+    if ((from == TY_INT && to == TY_UINT) || (from == TY_UINT && to == TY_INT)) return;
     if (to == TY_BOOL) to_bool(from);
     else if (to == TY_CHAR) emit(OP_I32_EXTEND8_S);
 }
@@ -580,9 +967,58 @@ int arith_op(const char* op) {
     }
 }
 
+int typed_arith_op(const char* op, Ty type) {
+    if (type == TY_UINT && op[0] == '/') return OP_I32_DIV_U;
+    if (type == TY_UINT && op[0] == '%') return OP_I32_REM_U;
+    return arith_op(op);
+}
+
+int compound_op(const char* op, Ty type) {
+    if (same(op, "&=")) return OP_I32_AND;
+    if (same(op, "|=")) return OP_I32_OR;
+    if (same(op, "^=")) return OP_I32_XOR;
+    if (same(op, "<<=")) return OP_I32_SHL;
+    if (same(op, ">>=")) return type == TY_UINT ? OP_I32_SHR_U : OP_I32_SHR_S;
+    return typed_arith_op(op, type);
+}
+
+Ty compound_value_type(const char* op, Ty type) {
+    if (same(op, "<<=") || same(op, ">>=")) return TY_INT;
+    return type == TY_UINT ? TY_UINT : TY_INT;
+}
+
 // ------------------------------------------------------------ вирази
 
 Ty parse_assign();
+Ty parse_member();
+bool at_assign_op(const Token& t);
+
+// Аргумент для параметра T&: адреса змінної того самого типу. Посилання
+// передається далі своєю адресою; вираз, що не є змінною, відхиляється.
+void emit_reference_arg(Ty ref) {
+    Ty target = ref_target(ref);
+    bool referent_const = is_const_reference(ref);
+    if (cur.kind != IDENT || (nxt.kind == PUNCT && same(nxt.text, "(")))
+        error("посилання прив'язується лише до змінної");
+    Local* l = find_local(cur.text);
+    if (l) {
+        Ty base = is_reference(l->ty) ? ref_target(l->ty) : l->ty;
+        if (base != target) error("несумісний тип посилання");
+        if (!referent_const && l->is_const)
+            error("не можна прив'язати звичайне посилання до const-змінної");
+        advance();
+        emit_local_address(l->index);
+        if (is_reference(l->ty)) emit_i32_load();
+        return;
+    }
+    int g = find_global(cur.text);
+    if (g < 0) error("змінну не оголошено");
+    if (globals[g].ty != target) error("несумісний тип посилання");
+    if (!referent_const && globals[g].is_const)
+        error("не можна прив'язати звичайне посилання до const-змінної");
+    advance();
+    emit_const(globals[g].address);
+}
 
 Ty parse_call(int f) {
     advance();  // ім'я
@@ -592,8 +1028,11 @@ Ty parse_call(int f) {
     if (!is(")")) {
         for (;;) {
             if (n == callee->nparams) error("забагато аргументів");
-            Ty t = parse_assign();
-            convert(t, callee->params[n]);
+            if (is_reference(callee->params[n])) emit_reference_arg(callee->params[n]);
+            else {
+                Ty t = parse_assign();
+                convert(t, callee->params[n]);
+            }
             ++n;
             if (!accept(",")) break;
         }
@@ -612,28 +1051,52 @@ Local* local_named() {
     return l;
 }
 
+int pointer_element_size(Ty pointer);
+
 // i++ / i-- (значення — старе) і ++i / --i (значення — нове)
 Ty inc_dec(Local* l, bool increment, bool prefix) {
-    if (l->ty != TY_INT && l->ty != TY_CHAR) error("++/-- лише для int або char");
-    emit_local(OP_LOCAL_GET, l->index);
-    if (!prefix) emit_local(OP_LOCAL_GET, l->index);
-    emit_const(1);
+    Ty target = is_reference(l->ty) ? ref_target(l->ty) : l->ty;
+    if (l->is_const) error("не можна змінювати const-змінну");
+    if (target != TY_INT && target != TY_CHAR && !is_pointer(target))
+        error("++/-- лише для int, char або типізованого вказівника");
+    int step = is_pointer(target) ? pointer_element_size(target) : 1;
+    int address = alloc_temp();
+    int old_value = prefix ? -1 : alloc_temp();
+    int new_value = alloc_temp();
+    emit_local_address(l->index);
+    if (is_reference(l->ty)) emit_i32_load();  // адреса об'єкта, на який указує посилання
+    emit_local(OP_LOCAL_TEE, address);
+    if (!prefix) {
+        emit_local(OP_LOCAL_GET, address);
+        emit_i32_load();
+        if (target == TY_CHAR) emit(OP_I32_EXTEND8_S);
+        emit_local(OP_LOCAL_SET, old_value);
+    }
+    emit_local(OP_LOCAL_GET, address);
+    emit_i32_load();
+    if (target == TY_CHAR) emit(OP_I32_EXTEND8_S);
+    emit_const(step);
     emit(increment ? OP_I32_ADD : OP_I32_SUB);
-    if (l->ty == TY_CHAR) convert(TY_INT, TY_CHAR);
-    emit_local(prefix ? OP_LOCAL_TEE : OP_LOCAL_SET, l->index);
-    return l->ty;
+    if (target == TY_CHAR) convert(TY_INT, TY_CHAR);
+    emit_local(OP_LOCAL_TEE, new_value);
+    emit_i32_store();
+    emit_local(OP_LOCAL_GET, prefix ? new_value : old_value);
+    return target;
 }
 
 Ty inc_dec_global(int index, bool increment, bool prefix) {
     Global* g = &globals[index];
-    if (g->ty != TY_INT && g->ty != TY_CHAR) error("++/-- лише для int або char");
-    int temp = add_local("", TY_INT)->index;
+    if (g->is_const) error("не можна змінювати const-змінну");
+    if (g->ty != TY_INT && g->ty != TY_CHAR && !is_pointer(g->ty))
+        error("++/-- лише для int, char або типізованого вказівника");
+    int step = is_pointer(g->ty) ? pointer_element_size(g->ty) : 1;
+    int temp = alloc_temp();
     emit_global_get(index);
     emit_local(OP_LOCAL_SET, temp);
     if (!prefix) emit_local(OP_LOCAL_GET, temp);
     emit_const(g->address);
     emit_local(OP_LOCAL_GET, temp);
-    emit_const(1);
+    emit_const(step);
     emit(increment ? OP_I32_ADD : OP_I32_SUB);
     if (g->ty == TY_CHAR) convert(TY_INT, TY_CHAR);
     emit_i32_store();
@@ -641,11 +1104,81 @@ Ty inc_dec_global(int index, bool increment, bool prefix) {
     return g->ty;
 }
 
+// p[i]: адреса елемента з перевіркою nullptr; масштаб — розмір елемента.
+int index_address(Ty pointer) {
+    expect("[");
+    Ty index = parse_assign();
+    expect("]");
+    convert(index, TY_INT);
+    int element_size = pointer_element_size(pointer);
+    if (element_size != 1) {
+        emit_const(element_size);
+        emit(OP_I32_MUL);
+    }
+    emit(OP_I32_ADD);
+    int address = alloc_temp();
+    emit_local(OP_LOCAL_SET, address);
+    emit_null_check(address);
+    return address;
+}
+
+Ty index_read(Ty pointer) {
+    int address = index_address(pointer);
+    emit_local(OP_LOCAL_GET, address);
+    emit_field_load(pointer_base_type(pointer));
+    return pointer_base_type(pointer);
+}
+
+// Адреса елемента масиву для присвоєння: без null-перевірки, з масштабом.
+int index_address_array(Ty aty) {
+    expect("[");
+    Ty index = parse_assign();
+    expect("]");
+    convert(index, TY_INT);
+    int esize = size_of(array_elem(aty));
+    if (esize != 1) {
+        emit_const(esize);
+        emit(OP_I32_MUL);
+    }
+    emit(OP_I32_ADD);
+    int address = alloc_temp();
+    emit_local(OP_LOCAL_SET, address);
+    return address;
+}
+
+// a[i] для масиву: адреса масиву вже на стеку, cur - '['. Елемент-масив
+// (двовимірний) дає адресу рядка; елемент-структура поки відмова.
+Ty array_index_expr(Ty aty) {
+    Ty elem = array_elem(aty);
+    int esize = size_of(elem);
+    expect("[");
+    Ty index = parse_assign();
+    expect("]");
+    convert(index, TY_INT);
+    if (esize != 1) {
+        emit_const(esize);
+        emit(OP_I32_MUL);
+    }
+    emit(OP_I32_ADD);
+    int address = alloc_temp();
+    emit_local(OP_LOCAL_SET, address);
+    if (is_array(elem)) {
+        emit_local(OP_LOCAL_GET, address);
+        if (is("[")) return array_index_expr(elem);
+        return make_pointer_type(array_elem(elem), false);
+    }
+    if (is_struct(elem)) error("елемент-структура масиву поки не підтримується");
+    emit_local(OP_LOCAL_GET, address);
+    emit_field_load(elem);
+    return elem;
+}
+
 Ty parse_primary() {
     if (cur.kind == NUMBER || cur.kind == CHAR) {
+        bool is_unsigned = cur.kind == NUMBER && cur.unsigned_literal;
         emit_const(cur.value);
         advance();
-        return TY_INT;
+        return is_unsigned ? TY_UINT : TY_INT;
     }
     if (accept("true")) {
         emit_const(1);
@@ -664,7 +1197,20 @@ Ty parse_primary() {
         expect(")");
         return t;
     }
+    if (accept("static_cast")) {
+        expect("<");
+        Ty target = parse_type(nullptr);
+        if (is_reference(target)) error("static_cast до посилання не підтримується");
+        expect(">");
+        expect("(");
+        Ty value = parse_assign();
+        expect(")");
+        convert(value, target);
+        return target;
+    }
     if (cur.kind == IDENT) {
+        if (nxt.kind == PUNCT && (same(nxt.text, ".") || same(nxt.text, "->")))
+            return parse_member();
         if (nxt.kind == PUNCT && same(nxt.text, "(")) {
             int f = find_func(cur.text);
             if (f < 0) error("функцію не оголошено");
@@ -678,7 +1224,21 @@ Ty parse_primary() {
                 advance();
                 return inc_dec(l, inc, false);
             }
-            emit_local(OP_LOCAL_GET, l->index);
+            if (is_reference(l->ty)) {
+                Ty target = ref_target(l->ty);
+                emit_local_address(l->index);
+                emit_i32_load();  // адреса об'єкта
+                emit_i32_load();  // значення за адресою
+                if (target == TY_CHAR) emit(OP_I32_EXTEND8_S);
+                return target;
+            }
+            if (is_array(l->ty)) {
+                emit_local_address(l->index);
+                if (is("[")) return array_index_expr(l->ty);
+                return make_pointer_type(array_elem(l->ty), false);
+            }
+            emit_local_load(l->index, l->ty);
+            if (is("[") && is_pointer(l->ty)) return index_read(l->ty);
             return l->ty;
         }
         int g = find_global(cur.text);
@@ -689,8 +1249,20 @@ Ty parse_primary() {
                 advance();
                 return inc_dec_global(g, inc, false);
             }
+            if (is_array(globals[g].ty)) {
+                emit_const(globals[g].address);
+                if (is("[")) return array_index_expr(globals[g].ty);
+                return make_pointer_type(array_elem(globals[g].ty), false);
+            }
             emit_global_get(g);
+            if (is("[") && is_pointer(globals[g].ty)) return index_read(globals[g].ty);
             return globals[g].ty;
+        }
+        int e = find_enum_constant(cur.text);
+        if (e >= 0) {
+            emit_const(enum_constants[e].value);
+            advance();
+            return TY_INT;
         }
         error("змінну не оголошено");
     }
@@ -698,32 +1270,100 @@ Ty parse_primary() {
     return TY_VOID;
 }
 
+// Індексація будь-якого виразу-вказівника: b.data[i], p->next[i], (p + 1)[i].
+Ty parse_index_postfix(Ty t) {
+    while (is("[") && is_pointer(t)) {
+        int address = index_address(t);
+        emit_local(OP_LOCAL_GET, address);
+        emit_field_load(pointer_base_type(t));
+        t = pointer_base_type(t);
+    }
+    return t;
+}
+
 Ty parse_unary() {
+    if (accept("new")) {
+        Ty element = parse_type(nullptr);
+        if (element == TY_VOID) error("new не для void");
+        Ty pointer = make_pointer_type(element, false);
+        if (pointer == TY_VOID) error("new для цього типу поки не підтримується");
+        if (accept("[")) {
+            Ty count = parse_assign();
+            expect("]");
+            convert(count, TY_INT);
+        } else {
+            emit_const(1);
+        }
+        emit_const(pointer_element_size(pointer));
+        emit(OP_I32_MUL);
+        int size_temp = alloc_temp();
+        emit_local(OP_LOCAL_SET, size_temp);
+        emit_local(OP_LOCAL_GET, size_temp);
+        emit_const(0);
+        emit(OP_I32_LT_S);
+        open_block(OP_IF, BLOCK_EMPTY);
+        emit_runtime_error(7);
+        close_block();
+        int pointer_temp = alloc_temp();
+        emit_wasm_global_get(HEAP_GLOBAL);
+        emit_local(OP_LOCAL_SET, pointer_temp);
+        emit_wasm_global_get(HEAP_GLOBAL);
+        emit_local(OP_LOCAL_GET, size_temp);
+        emit(OP_I32_ADD);
+        emit_wasm_global_set(HEAP_GLOBAL);
+        emit_wasm_global_get(HEAP_GLOBAL);
+        emit_wasm_global_get(STACK_POINTER_GLOBAL);
+        emit(OP_I32_GT_U);
+        open_block(OP_IF, BLOCK_EMPTY);
+        emit_runtime_error(8);
+        close_block();
+        emit_local(OP_LOCAL_GET, pointer_temp);
+        return pointer;
+    }
     if (accept("&")) {
-        if (cur.kind != IDENT) error("адресується лише глобальна змінна");
+        if (cur.kind != IDENT) error("адресується лише змінна");
+        Local* local = find_local(cur.text);
+        if (local && is_struct(local->ty)) {
+            advance();
+            emit_local_address(local->index);
+            return struct_ptr_ty(struct_index(local->ty));
+        }
+        int sg = find_global(cur.text);
+        if (!local && sg >= 0 && is_struct(globals[sg].ty)) {
+            advance();
+            emit_const(globals[sg].address);
+            return struct_ptr_ty(struct_index(globals[sg].ty));
+        }
+        if (local) {
+            Ty base = is_reference(local->ty) ? ref_target(local->ty) : local->ty;
+            Ty pointer = make_pointer_type(base, local->is_const);
+            if (pointer == TY_VOID) error("адреса такого типу поки не підтримується");
+            advance();
+            emit_local_address(local->index);
+            if (is_reference(local->ty)) emit_i32_load();  // &посилання — адреса його об'єкта
+            return pointer;
+        }
         int g = find_global(cur.text);
-        if (g < 0) error("адреса локальної змінної поки не підтримується");
+        if (g < 0) error("змінну не оголошено");
         Global* value = &globals[g];
-        Ty pointer_type = value->ty == TY_INT ? TY_INT_PTR :
-                          value->ty == TY_BOOL ? TY_BOOL_PTR :
-                          value->ty == TY_CHAR ? TY_CHAR_PTR : TY_VOID;
-        if (pointer_type == TY_VOID)
+        Ty pointer = make_pointer_type(value->ty, value->is_const);
+        if (pointer == TY_VOID)
             error("адреса глобального вказівника поки не підтримується");
         advance();
         emit_const(value->address);
-        return pointer_type;
+        return pointer;
     }
     if (accept("*")) {
         Ty pointer_type = parse_unary();
-        Ty target = pointer_type == TY_INT_PTR ? TY_INT :
-                    pointer_type == TY_BOOL_PTR ? TY_BOOL :
-                    pointer_type == TY_CHAR_PTR ? TY_CHAR : TY_VOID;
+        if (is_struct_ptr(pointer_type))
+            error("структура за значенням через * поки не підтримується");
+        Ty target = is_pointer(pointer_type) ? pointer_base_type(pointer_type) : TY_VOID;
         if (target == TY_VOID) error("розіменовується лише типізований вказівник");
-        int address = add_local("", TY_INT)->index;
+        int address = alloc_temp();
         emit_local(OP_LOCAL_SET, address);
         emit_null_check(address);
         emit_local(OP_LOCAL_GET, address);
-        emit_i32_load();
+        emit_field_load(target);
         return target;
     }
     if (accept("-")) {
@@ -744,6 +1384,14 @@ Ty parse_unary() {
         emit(OP_I32_EQZ);
         return TY_BOOL;
     }
+    if (accept("~")) {
+        Ty t = parse_unary();
+        Ty result_type = t == TY_UINT ? TY_UINT : TY_INT;
+        convert(t, result_type);
+        emit_const(-1);
+        emit(OP_I32_XOR);
+        return result_type;
+    }
     if (is("++") || is("--")) {
         bool inc = is("++");
         advance();
@@ -760,20 +1408,210 @@ Ty parse_unary() {
         }
         error("змінну не оголошено");
     }
-    return parse_primary();
+    return parse_index_postfix(parse_primary());
+}
+
+// s.f і p->f: адреса поля в стеку, далі читання або присвоєння.
+// База - локальна чи глобальна структура (`.`) або вказівник на структуру
+// (`->`); ланцюжок `a.b.c` чи `p->f->g` іде далі тим самим шляхом.
+Ty parse_member() {
+    char name[MAX_TEXT];
+    copy_str(name, cur.text, MAX_TEXT);
+    advance();
+    Ty cur_ty;
+    bool base_const = false;
+    Local* l = find_local(name);
+    if (l) {
+        if (is_struct_ref(l->ty) || is_const_struct_ref(l->ty)) {
+            base_const = is_const_struct_ref(l->ty);
+            emit_local_address(l->index);
+            emit_i32_load();  // адреса об'єкта, на який указує посилання
+            cur_ty = ref_target(l->ty);
+        } else {
+            if (!is_struct(l->ty) && !is_struct_ptr(l->ty))
+                error("поле лише в структури або вказівника на структуру");
+            emit_local_address(l->index);
+            cur_ty = l->ty;
+            if (l->is_const) base_const = true;
+        }
+    } else {
+        int g = find_global(name);
+        if (g < 0) error("змінну не оголошено");
+        if (!is_struct(globals[g].ty) && !is_struct_ptr(globals[g].ty))
+            error("поле лише в структури або вказівника на структуру");
+        emit_const(globals[g].address);
+        cur_ty = globals[g].ty;
+        if (globals[g].is_const) base_const = true;
+    }
+    for (;;) {
+        if (accept(".")) {
+            if (!is_struct(cur_ty)) error("'.' потребує структури");
+        } else if (accept("->")) {
+            if (!is_struct_ptr(cur_ty)) error("'->' потребує вказівника на структуру");
+            emit_i32_load();
+            int pointer_temp = alloc_temp();
+            emit_local(OP_LOCAL_SET, pointer_temp);
+            emit_null_check(pointer_temp);
+            emit_local(OP_LOCAL_GET, pointer_temp);
+        } else {
+            error("очікувався '.' або '->'");
+            return TY_VOID;
+        }
+        char field_name[MAX_TEXT];
+        expect_ident(field_name);
+        int si = struct_index(cur_ty);
+        int fi = field_index(si, field_name);
+        if (fi < 0) error("немає такого поля структури");
+        if (structs[si].fields[fi].offset != 0) {
+            emit_const(structs[si].fields[fi].offset);
+            emit(OP_I32_ADD);
+        }
+        cur_ty = structs[si].fields[fi].ty;
+        if (!is(".") && !is("->")) break;
+    }
+    if (is_array(cur_ty)) {
+        if (!is("[")) return make_pointer_type(array_elem(cur_ty), false);
+        Ty elem = array_elem(cur_ty);
+        if (is_array(elem) || is_struct(elem))
+            error("елемент такого масиву поля поки не підтримується");
+        int address = index_address_array(cur_ty);
+        if (at_assign_op(cur)) {
+            bool plain = is("=");
+            int op = arith_op(cur.text);
+            advance();
+            int temp = alloc_temp();
+            if (!plain) {
+                if (elem != TY_INT && elem != TY_CHAR)
+                    error("складене присвоєння через масив лише для int або char");
+                emit_local(OP_LOCAL_GET, address);
+                emit_field_load(elem);
+            }
+            convert(parse_assign(), plain ? elem : TY_INT);
+            if (!plain) {
+                emit(op);
+                if (elem == TY_CHAR) convert(TY_INT, TY_CHAR);
+            }
+            emit_local(OP_LOCAL_SET, temp);
+            emit_local(OP_LOCAL_GET, address);
+            emit_local(OP_LOCAL_GET, temp);
+            emit_field_store(elem);
+            emit_local(OP_LOCAL_GET, temp);
+            return elem;
+        }
+        emit_local(OP_LOCAL_GET, address);
+        emit_field_load(elem);
+        return elem;
+    }
+    if (is_struct(cur_ty)) error("структура за значенням поки не підтримується");
+    // b.len++ / b.len--: поле-скаляр на адресі, яку вже дала ланцюжок полів.
+    if (is("++") || is("--")) {
+        if (base_const) error("не можна змінювати поле const-структури");
+        bool inc = is("++");
+        advance();
+        int field_addr = alloc_temp();
+        emit_local(OP_LOCAL_SET, field_addr);
+        int old_value = alloc_temp();
+        emit_local(OP_LOCAL_GET, field_addr);
+        emit_field_load(cur_ty);
+        emit_local(OP_LOCAL_SET, old_value);
+        emit_local(OP_LOCAL_GET, field_addr);
+        emit_local(OP_LOCAL_GET, old_value);
+        emit_const(1);
+        emit(inc ? OP_I32_ADD : OP_I32_SUB);
+        if (cur_ty == TY_CHAR) convert(TY_INT, TY_CHAR);
+        emit_field_store(cur_ty);
+        emit_local(OP_LOCAL_GET, old_value);
+        return cur_ty;
+    }
+    // b.data[i] = v і читання b.data[i]: поле-вказівник індексується так само.
+    if (is("[") && is_pointer(cur_ty)) {
+        emit_field_load(cur_ty);
+        int address = index_address(cur_ty);
+        Ty target = pointer_base_type(cur_ty);
+        if (at_assign_op(cur)) {
+            if (base_const) error("не можна змінювати поле const-структури");
+            char operation[MAX_TEXT];
+            copy_str(operation, cur.text, MAX_TEXT);
+            bool plain = same(operation, "=");
+            int op = compound_op(operation, target);
+            advance();
+            if (!plain) {
+                if (target != TY_INT && target != TY_UINT && target != TY_CHAR)
+                    error("складене присвоєння підтримує лише int, unsigned і char");
+                emit_local(OP_LOCAL_GET, address);
+                emit_field_load(target);
+            }
+            convert(parse_assign(), plain ? target : compound_value_type(operation, target));
+            if (!plain) {
+                emit(op);
+                if (target == TY_CHAR) convert(TY_INT, TY_CHAR);
+            }
+            int value_temp = alloc_temp();
+            emit_local(OP_LOCAL_SET, value_temp);
+            emit_local(OP_LOCAL_GET, address);
+            emit_local(OP_LOCAL_GET, value_temp);
+            emit_field_store(target);
+            emit_local(OP_LOCAL_GET, value_temp);
+            return target;
+        }
+        emit_local(OP_LOCAL_GET, address);
+        emit_field_load(target);
+        return target;
+    }
+    if (at_assign_op(cur)) {
+        if (base_const) error("не можна змінювати поле const-структури");
+        char operation[MAX_TEXT];
+        copy_str(operation, cur.text, MAX_TEXT);
+        bool plain = same(operation, "=");
+        int op = compound_op(operation, cur_ty);
+        advance();
+        int addr_temp = alloc_temp();
+        emit_local(OP_LOCAL_SET, addr_temp);
+        if (!plain) {
+            if (cur_ty != TY_INT && cur_ty != TY_UINT && cur_ty != TY_CHAR)
+                error("складене присвоєння підтримує лише int, unsigned і char");
+            emit_local(OP_LOCAL_GET, addr_temp);
+            emit_field_load(cur_ty);
+        }
+        convert(parse_assign(), plain ? cur_ty : compound_value_type(operation, cur_ty));
+        if (!plain) {
+            emit(op);
+            if (cur_ty == TY_CHAR) convert(TY_INT, TY_CHAR);
+        }
+        int value_temp = alloc_temp();
+        emit_local(OP_LOCAL_SET, value_temp);
+        emit_local(OP_LOCAL_GET, addr_temp);
+        emit_local(OP_LOCAL_GET, value_temp);
+        emit_field_store(cur_ty);
+        emit_local(OP_LOCAL_GET, value_temp);
+        return cur_ty;
+    }
+    emit_field_load(cur_ty);
+    return cur_ty;
 }
 
 Ty parse_mul() {
     Ty t = parse_unary();
     while (is("*") || is("/") || is("%")) {
-        int op = arith_op(cur.text);
+        char operation[MAX_TEXT];
+        copy_str(operation, cur.text, MAX_TEXT);
         advance();
-        convert(t, TY_INT);
-        convert(parse_unary(), TY_INT);
-        emit(op);
-        t = TY_INT;
+        Ty right = parse_unary();
+        Ty result_type = (t == TY_UINT || right == TY_UINT) ? TY_UINT : TY_INT;
+        convert(t, result_type);
+        convert(right, result_type);
+        emit(typed_arith_op(operation, result_type));
+        t = result_type;
     }
     return t;
+}
+
+int pointer_element_size(Ty pointer) {
+    Ty base = pointer_base_type(pointer);
+    if (base == TY_INT || base == TY_UINT) return 4;
+    if (base == TY_BOOL || base == TY_CHAR) return 1;
+    error("арифметика потребує типізованого вказівника");
+    return 0;
 }
 
 Ty parse_add() {
@@ -781,21 +1619,89 @@ Ty parse_add() {
     while (is("+") || is("-")) {
         int op = arith_op(cur.text);
         advance();
-        convert(t, TY_INT);
-        convert(parse_mul(), TY_INT);
+        Ty right = parse_mul();
+
+        if (is_pointer(t)) {
+            int element_size = pointer_element_size(t);
+            if (is_pointer(right)) {
+                if (op != OP_I32_SUB)
+                    error("неприпустиме додавання двох вказівників");
+                if (!compatible_pointer_types(t, right))
+                    error("несумісні типи вказівників для віднімання");
+                emit(OP_I32_SUB);
+                if (element_size != 1) {
+                    emit_const(element_size);
+                    emit(OP_I32_DIV_S);
+                }
+                t = TY_INT;
+                continue;
+            }
+            if (right == TY_NULLPTR)
+                error("nullptr не бере участі в арифметиці вказівників");
+            convert(right, TY_INT);
+            emit_const(element_size);
+            emit(OP_I32_MUL);
+            emit(op);
+            continue;
+        }
+
+        if (is_pointer(right)) {
+            if (op != OP_I32_ADD)
+                error("ціле число не можна віднімати від вказівника");
+            if (t == TY_NULLPTR)
+                error("nullptr не бере участі в арифметиці вказівників");
+            convert(t, TY_INT);
+            int pointer_value = alloc_temp();
+            emit_local(OP_LOCAL_SET, pointer_value);
+            emit_const(pointer_element_size(right));
+            emit(OP_I32_MUL);
+            emit_local(OP_LOCAL_GET, pointer_value);
+            emit(OP_I32_ADD);
+            t = right;
+            continue;
+        }
+
+        if (t == TY_NULLPTR || right == TY_NULLPTR)
+            error("nullptr не бере участі в арифметиці вказівників");
+        Ty result_type = (t == TY_UINT || right == TY_UINT) ? TY_UINT : TY_INT;
+        convert(t, result_type);
+        convert(right, result_type);
         emit(op);
-        t = TY_INT;
+        t = result_type;
+    }
+    return t;
+}
+
+Ty parse_shift() {
+    Ty t = parse_add();
+    while (is("<<") || is(">>")) {
+        bool left_shift = is("<<");
+        advance();
+        Ty right = parse_add();
+        Ty result_type = t == TY_UINT ? TY_UINT : TY_INT;
+        convert(t, result_type);
+        convert(right, TY_INT);
+        emit(left_shift ? OP_I32_SHL : result_type == TY_UINT ? OP_I32_SHR_U : OP_I32_SHR_S);
+        t = result_type;
     }
     return t;
 }
 
 Ty parse_rel() {
-    Ty t = parse_add();
+    Ty t = parse_shift();
     while (is("<") || is(">") || is("<=") || is(">=")) {
-        int op = is("<") ? OP_I32_LT_S : is(">") ? OP_I32_GT_S : is("<=") ? OP_I32_LE_S : OP_I32_GE_S;
+        char operation[MAX_TEXT];
+        copy_str(operation, cur.text, MAX_TEXT);
         advance();
-        convert(t, TY_INT);
-        convert(parse_add(), TY_INT);
+        Ty right = parse_shift();
+        bool unsigned_compare = t == TY_UINT || right == TY_UINT;
+        Ty compare_type = unsigned_compare ? TY_UINT : TY_INT;
+        convert(t, compare_type);
+        convert(right, compare_type);
+        int op = same(operation, "<") ? (unsigned_compare ? OP_I32_LT_U : OP_I32_LT_S) :
+                 same(operation, ">") ? (unsigned_compare ? OP_I32_GT_U : OP_I32_GT_S) :
+                 same(operation, "<=") ? (unsigned_compare ? OP_I32_LE_U : OP_I32_LE_S) :
+                 (unsigned_compare ? OP_I32_GE_U : OP_I32_GE_S);
         emit(op);
         t = TY_BOOL;
     }
@@ -809,7 +1715,7 @@ Ty parse_eq() {
         advance();
         Ty right = parse_rel();
         if (is_pointer(t) || is_pointer(right) || t == TY_NULLPTR || right == TY_NULLPTR) {
-            bool compatible = t == right ||
+            bool compatible = t == right || compatible_pointer_types(t, right) ||
                 (t == TY_NULLPTR && is_pointer(right)) ||
                 (right == TY_NULLPTR && is_pointer(t));
             if (!compatible) error("несумісні типи вказівників");
@@ -823,13 +1729,52 @@ Ty parse_eq() {
     return t;
 }
 
+Ty parse_bit_and() {
+    Ty t = parse_eq();
+    while (accept("&")) {
+        Ty right = parse_eq();
+        Ty result_type = (t == TY_UINT || right == TY_UINT) ? TY_UINT : TY_INT;
+        convert(t, result_type);
+        convert(right, result_type);
+        emit(OP_I32_AND);
+        t = result_type;
+    }
+    return t;
+}
+
+Ty parse_bit_xor() {
+    Ty t = parse_bit_and();
+    while (accept("^")) {
+        Ty right = parse_bit_and();
+        Ty result_type = (t == TY_UINT || right == TY_UINT) ? TY_UINT : TY_INT;
+        convert(t, result_type);
+        convert(right, result_type);
+        emit(OP_I32_XOR);
+        t = result_type;
+    }
+    return t;
+}
+
+Ty parse_bit_or() {
+    Ty t = parse_bit_xor();
+    while (accept("|")) {
+        Ty right = parse_bit_xor();
+        Ty result_type = (t == TY_UINT || right == TY_UINT) ? TY_UINT : TY_INT;
+        convert(t, result_type);
+        convert(right, result_type);
+        emit(OP_I32_OR);
+        t = result_type;
+    }
+    return t;
+}
+
 // a && b: якщо a хибне, b не обчислюється.
 Ty parse_and() {
-    Ty t = parse_eq();
+    Ty t = parse_bit_or();
     while (accept("&&")) {
         to_bool(t);
         open_block(OP_IF, BLOCK_I32);
-        to_bool(parse_eq());
+        to_bool(parse_bit_or());
         emit(OP_ELSE);
         emit_const(0);
         close_block();
@@ -855,45 +1800,119 @@ Ty parse_or() {
 bool at_assign_op(const Token& t) {
     if (t.kind != PUNCT) return false;
     return same(t.text, "=") || same(t.text, "+=") || same(t.text, "-=") || same(t.text, "*=") ||
-           same(t.text, "/=") || same(t.text, "%=");
+           same(t.text, "/=") || same(t.text, "%=") || same(t.text, "&=") || same(t.text, "|=") ||
+           same(t.text, "^=") || same(t.text, "<<=") || same(t.text, ">>=");
 }
 
 // x = v, x += v ...: значення присвоєння лишається на стеку (local.tee).
 Ty parse_assign() {
     if (cur.kind == IDENT && at_assign_op(nxt)) {
         Local* l = find_local(cur.text);
-        if (l) {
+        if (l && is_reference(l->ty)) {
+            if (l->is_const) error("не можна змінювати const-змінну");
+            Ty target = ref_target(l->ty);
             advance();
-            bool plain = is("=");
-            int op = arith_op(cur.text);
+            char operation[MAX_TEXT];
+            copy_str(operation, cur.text, MAX_TEXT);
+            bool plain = same(operation, "=");
+            int op = compound_op(operation, target);
             advance();
+            int address = alloc_temp();
+            int value_temp = alloc_temp();
+            emit_local_address(l->index);
+            emit_i32_load();  // адреса об'єкта, на який указує посилання
+            emit_local(OP_LOCAL_SET, address);
             if (!plain) {
-                if (l->ty != TY_INT && l->ty != TY_CHAR)
-                    error("складене присвоєння лише для int або char");
-                emit_local(OP_LOCAL_GET, l->index);
+                if (target != TY_INT && target != TY_UINT && target != TY_CHAR)
+                    error("складене присвоєння підтримує лише int, unsigned і char");
+                emit_local(OP_LOCAL_GET, address);
+                emit_i32_load();
+                if (target == TY_CHAR) emit(OP_I32_EXTEND8_S);
             }
-            convert(parse_assign(), plain ? l->ty : TY_INT);
+            convert(parse_assign(), plain ? target : compound_value_type(operation, target));
+            if (!plain) {
+                emit(op);
+                if (target == TY_CHAR) convert(TY_INT, TY_CHAR);
+            }
+            emit_local(OP_LOCAL_SET, value_temp);
+            emit_local(OP_LOCAL_GET, address);
+            emit_local(OP_LOCAL_GET, value_temp);
+            emit_i32_store();
+            emit_local(OP_LOCAL_GET, value_temp);
+            return target;
+        }
+        if (l) {
+            if (l->is_const) error("не можна змінювати const-змінну");
+            advance();
+            char operation[MAX_TEXT];
+            copy_str(operation, cur.text, MAX_TEXT);
+            bool plain = same(operation, "=");
+            int op = compound_op(operation, l->ty);
+            advance();
+            int value_temp = alloc_temp();
+            if (!plain && is_pointer(l->ty)) {
+                // p += n / p -= n: крок масштабується розміром елемента.
+                if (!same(operation, "+=") && !same(operation, "-="))
+                    error("з вказівником можна лише += і -=");
+                emit_local_load(l->index, l->ty);
+                convert(parse_assign(), TY_INT);
+                emit_const(pointer_element_size(l->ty));
+                emit(OP_I32_MUL);
+                emit(op);
+                emit_local(OP_LOCAL_SET, value_temp);
+                emit_local_address(l->index);
+                emit_local(OP_LOCAL_GET, value_temp);
+                emit_i32_store();
+                emit_local(OP_LOCAL_GET, value_temp);
+                return l->ty;
+            }
+            if (!plain) {
+                if (l->ty != TY_INT && l->ty != TY_UINT && l->ty != TY_CHAR)
+                    error("складене присвоєння підтримує лише int, unsigned і char");
+                emit_local_load(l->index, l->ty);
+            }
+            convert(parse_assign(), plain ? l->ty : compound_value_type(operation, l->ty));
             if (!plain) {
                 emit(op);
                 if (l->ty == TY_CHAR) convert(TY_INT, TY_CHAR);
             }
-            emit_local(OP_LOCAL_TEE, l->index);
+            emit_local(OP_LOCAL_SET, value_temp);
+            emit_local_address(l->index);
+            emit_local(OP_LOCAL_GET, value_temp);
+            emit_i32_store();
+            emit_local(OP_LOCAL_GET, value_temp);
             return l->ty;
         }
         int g = find_global(cur.text);
         if (g >= 0) {
             Global* v = &globals[g];
+            if (v->is_const) error("не можна змінювати const-змінну");
             advance();
-            bool plain = is("=");
-            int op = arith_op(cur.text);
+            char operation[MAX_TEXT];
+            copy_str(operation, cur.text, MAX_TEXT);
+            bool plain = same(operation, "=");
+            int op = compound_op(operation, v->ty);
             advance();
+            if (!plain && is_pointer(v->ty)) {
+                if (!same(operation, "+=") && !same(operation, "-="))
+                    error("з вказівником можна лише += і -=");
+                emit_const(v->address);
+                emit_global_get(g);
+                convert(parse_assign(), TY_INT);
+                emit_const(pointer_element_size(v->ty));
+                emit(OP_I32_MUL);
+                emit(op);
+                emit_i32_store();
+                emit_global_get(g);
+                return v->ty;
+            }
             emit_const(v->address);
             if (!plain) {
-                if (v->ty != TY_INT && v->ty != TY_CHAR)
-                    error("складене присвоєння лише для int або char");
+                if (v->ty != TY_INT && v->ty != TY_UINT && v->ty != TY_CHAR)
+                    error("складене присвоєння підтримує лише int, unsigned і char");
                 emit_global_get(g);
             }
-            convert(parse_assign(), plain ? v->ty : TY_INT);
+            convert(parse_assign(), plain ? v->ty : compound_value_type(operation, v->ty));
             if (!plain) {
                 emit(op);
                 if (v->ty == TY_CHAR) convert(TY_INT, TY_CHAR);
@@ -908,35 +1927,105 @@ Ty parse_assign() {
 }
 
 void parse_expr_stmt() {
-    // Окрема інструкція запису або відкидання прочитаного значення: *p = value; / *p;
-    if (accept("*")) {
+    // Відділяємо *p = value; від звичайних виразів, що починаються з *p.
+    if (is("*") && nxt.kind == IDENT && at_assign_op(after_nxt)) {
+        advance();  // *
         Ty pointer = parse_unary();
-        Ty target;
-        if (pointer == TY_INT_PTR) target = TY_INT;
-        else if (pointer == TY_BOOL_PTR) target = TY_BOOL;
-        else if (pointer == TY_CHAR_PTR) target = TY_CHAR;
-        else error("операція потребує типізованого вказівника");
+        if (!is_pointer(pointer)) error("операція потребує типізованого вказівника");
+        if (is_const_pointer(pointer)) error("не можна змінювати дані через const-вказівник");
+        Ty target = pointer_base_type(pointer);
 
-        if (accept("=")) {
-            int address = add_local("", TY_INT)->index;
-            emit_local(OP_LOCAL_SET, address);
-            emit_null_check(address);
-            Ty value = parse_assign();
-            convert(value, target);
-            int temp = add_local("", TY_INT)->index;
+        int address = alloc_temp();
+        emit_local(OP_LOCAL_SET, address);
+        emit_null_check(address);
+        bool plain = is("=");
+        int op = arith_op(cur.text);
+        advance();
+        int temp = alloc_temp();
+        if (!plain) {
+            if (target != TY_INT && target != TY_CHAR)
+                error("складене присвоєння через вказівник лише для int або char");
+            emit_local(OP_LOCAL_GET, address);
+            emit_field_load(target);
+        }
+        convert(parse_assign(), plain ? target : TY_INT);
+        if (!plain) {
+            emit(op);
+            if (target == TY_CHAR) convert(TY_INT, TY_CHAR);
+        }
+        emit_local(OP_LOCAL_SET, temp);
+        emit_local(OP_LOCAL_GET, address);
+        emit_local(OP_LOCAL_GET, temp);
+        emit_field_store(target);
+        return;
+    }
+    // p[i] = value: індексація на початку інструкції — лише присвоєння.
+    if (cur.kind == IDENT && nxt.kind == PUNCT && same(nxt.text, "[")) {
+        Local* l = find_local(cur.text);
+        int g = -1;
+        if (!l) g = find_global(cur.text);
+        Ty pointer = l ? l->ty : (g >= 0 ? globals[g].ty : TY_VOID);
+        if (is_array(pointer)) {
+            Ty elem = array_elem(pointer);
+            if (is_array(elem) || is_struct(elem))
+                error("присвоєння елементу такого масиву поки не підтримується");
+            advance();
+            if (l) emit_local_address(l->index); else emit_const(globals[g].address);
+            int address = index_address_array(pointer);
+            if (!at_assign_op(cur))
+                error("індексований вираз на початку інструкції буває лише присвоєнням");
+            bool plain = is("=");
+            int op = arith_op(cur.text);
+            advance();
+            int temp = alloc_temp();
+            if (!plain) {
+                if (elem != TY_INT && elem != TY_CHAR)
+                    error("складене присвоєння через масив лише для int або char");
+                emit_local(OP_LOCAL_GET, address);
+                emit_field_load(elem);
+            }
+            convert(parse_assign(), plain ? elem : TY_INT);
+            if (!plain) {
+                emit(op);
+                if (elem == TY_CHAR) convert(TY_INT, TY_CHAR);
+            }
             emit_local(OP_LOCAL_SET, temp);
             emit_local(OP_LOCAL_GET, address);
             emit_local(OP_LOCAL_GET, temp);
-            emit_i32_store();
-        } else {
-            int address = add_local("", TY_INT)->index;
-            emit_local(OP_LOCAL_SET, address);
-            emit_null_check(address);
-            emit_local(OP_LOCAL_GET, address);
-            emit_i32_load();
-            emit(OP_DROP);
+            emit_field_store(elem);
+            return;
         }
-        return;
+        if (is_pointer(pointer)) {
+            advance();
+            if (l) emit_local_load(l->index, l->ty);
+            else emit_global_get(g);
+            int address = index_address(pointer);
+            if (is_const_pointer(pointer))
+                error("не можна змінювати дані через const-вказівник");
+            if (!at_assign_op(cur))
+                error("індексований вираз на початку інструкції буває лише присвоєнням");
+            Ty target = pointer_base_type(pointer);
+            bool plain = is("=");
+            int op = arith_op(cur.text);
+            advance();
+            int temp = alloc_temp();
+            if (!plain) {
+                if (target != TY_INT && target != TY_CHAR)
+                    error("складене присвоєння через вказівник лише для int або char");
+                emit_local(OP_LOCAL_GET, address);
+                emit_field_load(target);
+            }
+            convert(parse_assign(), plain ? target : TY_INT);
+            if (!plain) {
+                emit(op);
+                if (target == TY_CHAR) convert(TY_INT, TY_CHAR);
+            }
+            emit_local(OP_LOCAL_SET, temp);
+            emit_local(OP_LOCAL_GET, address);
+            emit_local(OP_LOCAL_GET, temp);
+            emit_field_store(target);
+            return;
+        }
     }
     Ty t = parse_assign();
     if (t != TY_VOID) emit(OP_DROP);
@@ -945,18 +2034,82 @@ void parse_expr_stmt() {
 // ------------------------------------------------------------ інструкції
 
 void parse_stmt();
+void parse_switch();
 
 // int a = 1, b; — локалі wasm; без значення змінна дістає 0 (і в циклі теж).
+// Межа масиву: ціле число, ім'я enum-сталої або const-глобальної.
+int parse_array_bound() {
+    expect("[");
+    int n = 0;
+    if (cur.kind == NUMBER) {
+        n = cur.value;
+        advance();
+    } else if (cur.kind == IDENT) {
+        int ec = find_enum_constant(cur.text);
+        int g = find_global(cur.text);
+        if (ec >= 0) {
+            n = enum_constants[ec].value;
+            advance();
+        } else if (g >= 0 && globals[g].is_const) {
+            n = globals[g].initial;
+            advance();
+        } else {
+            error("межа масиву має бути сталою");
+        }
+    } else {
+        error("очікувалась межа масиву");
+    }
+    expect("]");
+    if (n <= 0) error("межа масиву має бути додатною");
+    return n;
+}
+
 void parse_decl() {
-    Ty ty = parse_type();
+    bool is_const = false;
+    Ty ty = parse_type(&is_const);
     if (ty == TY_VOID) error("змінна не може мати тип void");
+    if (is_reference(ty)) error("локальне посилання не підтримується: посилання лише в параметрах");
     for (;;) {
         char name[MAX_TEXT];
         expect_ident(name);
+        if (is("[")) {
+            Ty aty = ty;
+            while (is("[")) aty = array_ty(aty, parse_array_bound());
+            if (is_array(array_elem(aty)) && is_array(array_elem(array_elem(aty))))
+                error("більше двох вимірів масиву поки не підтримується");
+            Local* al = add_local(name, aty, false);
+            int slots = (size_of(aty) + 3) / 4;
+            for (int i = 0; i < slots; ++i) {
+                emit_local_address(al->index + i);
+                emit_const(0);
+                emit_i32_store();
+            }
+            if (!accept(",")) break;
+            continue;
+        }
+        if (is_struct(ty)) {
+            if (is("=")) error("ініціалізатор структури поки не підтримується");
+            Local* sl = add_local(name, ty, false);
+            int slots = (size_of(ty) + 3) / 4;
+            for (int i = 0; i < slots; ++i) {
+                emit_local_address(sl->index + i);
+                emit_const(0);
+                emit_i32_store();
+            }
+            if (!accept(",")) break;
+            continue;
+        }
+        int value_temp = alloc_temp();
         if (accept("=")) convert(parse_assign(), ty);
-        else emit_const(0);
-        Local* l = add_local(name, ty);  // ім'я видно після ініціалізатора
-        emit_local(OP_LOCAL_SET, l->index);
+        else {
+            if (is_const) error("const-змінна потребує початкового значення");
+            emit_const(0);
+        }
+        emit_local(OP_LOCAL_SET, value_temp);
+        Local* l = add_local(name, ty, is_const);  // ім'я видно після ініціалізатора
+        emit_local_address(l->index);
+        emit_local(OP_LOCAL_GET, value_temp);
+        emit_i32_store();
         if (!accept(",")) break;
     }
     expect(";");
@@ -982,12 +2135,12 @@ void parse_while() {
     parse_cond();
     emit(OP_I32_EQZ);
     emit_br(OP_BR_IF, brk);
-    if (nloops == MAX_LOOPS) error("цикли вкладено надто глибоко");
-    brk_label[nloops] = brk;
-    cont_label[nloops] = loop;
-    nloops++;
+    if (nloops == MAX_LOOPS || nbreaks == MAX_LOOPS) error("керування вкладено надто глибоко");
+    brk_label[nbreaks++] = brk;
+    cont_label[nloops++] = loop;
     parse_scoped_stmt();
     nloops--;
+    nbreaks--;
     emit_br(OP_BR, loop);
     close_block();
     close_block();
@@ -1021,12 +2174,12 @@ void parse_for() {
     for (int i = step_at; i < code->len; ++i) buf_byte(step, code->data[i]);
     code->len = step_at;
     open_block(OP_BLOCK, BLOCK_EMPTY);  // continue стрибає в кінець цього блоку
-    if (nloops == MAX_LOOPS) error("цикли вкладено надто глибоко");
-    brk_label[nloops] = brk;
-    cont_label[nloops] = depth - 1;
-    nloops++;
+    if (nloops == MAX_LOOPS || nbreaks == MAX_LOOPS) error("керування вкладено надто глибоко");
+    brk_label[nbreaks++] = brk;
+    cont_label[nloops++] = depth - 1;
     parse_scoped_stmt();
     nloops--;
+    nbreaks--;
     close_block();
     buf_bytes(*code, step);
     buf_free(step);
@@ -1059,6 +2212,8 @@ void parse_stmt() {
         parse_while();
     } else if (accept("for")) {
         parse_for();
+    } else if (is("switch")) {
+        parse_switch();
     } else if (accept("return")) {
         if (!is(";")) {
             if (fn->ret == TY_VOID) error("void-функція не повертає значення");
@@ -1067,14 +2222,20 @@ void parse_stmt() {
             error("функція має повернути значення");
         }
         expect(";");
-        emit(OP_RETURN);
+        emit_br(OP_BR, function_return_label);
     } else if (accept("break")) {
-        if (nloops == 0) error("'break' поза циклом");
-        emit_br(OP_BR, brk_label[nloops - 1]);
+        if (nbreaks == 0) error("'break' поза циклом або switch");
+        emit_br(OP_BR, brk_label[nbreaks - 1]);
         expect(";");
     } else if (accept("continue")) {
         if (nloops == 0) error("'continue' поза циклом");
         emit_br(OP_BR, cont_label[nloops - 1]);
+        expect(";");
+    } else if (accept("delete")) {
+        if (accept("[")) expect("]");
+        Ty pointer = parse_assign();
+        if (!is_pointer(pointer)) error("delete потребує типізований вказівник");
+        emit(OP_DROP);
         expect(";");
     } else if (accept(";")) {
     } else {
@@ -1114,17 +2275,25 @@ int declare_func(const char* name, Ty ret, int nparams, Ty* params, bool importe
     return f;
 }
 
-void parse_global_decl(Ty ty, char* first_name) {
+void parse_global_decl(Ty ty, char* first_name, bool is_const) {
     if (ty == TY_VOID) error("глобальна змінна не може мати тип void");
+    if (is_reference(ty)) error("глобальне посилання не підтримується");
     char name[MAX_TEXT];
     copy_str(name, first_name, MAX_TEXT);
     for (;;) {
         if (find_func(name) >= 0 || find_global(name) >= 0)
             error("глобальну змінну вже оголошено");
         if (nglobals == MAX_GLOBALS) error("забагато глобальних змінних");
+        Ty gty = ty;
+        while (is("[")) gty = array_ty(gty, parse_array_bound());
         int initial = 0;
-        if (accept("=")) {
-            if (is_pointer(ty)) {
+        bool has_initial = accept("=");
+        if (has_initial && is_array(gty))
+            error("ініціалізатор масиву поки не підтримується");
+        if (is_const && !has_initial) error("const-змінна потребує початкового значення");
+        if (has_initial) {
+            if (is_struct(gty)) error("ініціалізатор структури поки не підтримується");
+            if (is_pointer(gty)) {
                 if (!accept("nullptr"))
                     error("початкове значення вказівника має бути nullptr");
             } else {
@@ -1142,21 +2311,218 @@ void parse_global_decl(Ty ty, char* first_name) {
                 if (negative) initial = -initial;
             }
         }
-        if (ty == TY_BOOL) initial = initial != 0;
-        if (ty == TY_CHAR) {
+        if (gty == TY_BOOL) initial = initial != 0;
+        if (gty == TY_CHAR) {
             initial &= 255;
             if (initial & 128) initial -= 256;
         }
+        int gsize = (size_of(gty) + 3) / 4 * 4;
+        if (gsize < 4) gsize = 4;
+        global_bytes = (global_bytes + 3) / 4 * 4;
+        if (global_bytes + gsize > GLOBAL_DATA_MAX) error("забагато глобальних даних");
         Global* g = &globals[nglobals];
         copy_str(g->name, name, MAX_TEXT);
-        g->ty = ty;
-        g->address = 4 + nglobals * 4;
+        g->ty = gty;
+        g->address = 4 + global_bytes;
         g->initial = initial;
+        g->is_const = is_const;
+        if (!is_struct(gty) && !is_array(gty)) {
+            unsigned v = static_cast<unsigned>(initial);
+            int at = global_bytes;
+            gdata[at] = static_cast<char>(v & 0xffu);
+            gdata[at + 1] = static_cast<char>((v >> 8) & 0xffu);
+            gdata[at + 2] = static_cast<char>((v >> 16) & 0xffu);
+            gdata[at + 3] = static_cast<char>((v >> 24) & 0xffu);
+        }
+        global_bytes += gsize;
         ++nglobals;
         if (!accept(",")) break;
         expect_ident(name);
     }
     expect(";");
+}
+
+
+// struct Name { int a; char b; ... }; — поля int/unsigned/bool/char і
+// типізовані вказівники (масиви в полях - окремий крок). Розкладка та сама,
+// що в Stage 0 (src/types.hpp): поле починається з кратності свого
+// вирівнювання, розмір структури - кратний найбільшому вирівнюванню полів.
+void parse_struct() {
+    expect("struct");
+    char sname[MAX_TEXT];
+    expect_ident(sname);
+    if (find_struct(sname) >= 0 || find_enum_type(sname) >= 0 || find_func(sname) >= 0 ||
+        find_global(sname) >= 0)
+        error("ім'я структури вже використано");
+    if (nstructs == MAX_STRUCTS) error("забагато структур");
+    int si = nstructs++;
+    StructType* s = &structs[si];
+    copy_str(s->name, sname, MAX_TEXT);
+    s->nfields = 0;
+    s->size = 0;
+    s->align = 1;
+    expect("{");
+    int offset = 0;
+    int align = 1;
+    while (!accept("}")) {
+        if (cur.kind == END) error("незакритий struct");
+        Ty fty = parse_type(nullptr);
+        if (fty == TY_VOID) error("поле не може мати тип void");
+        if (is_struct(fty)) error("вкладена структура полем поки не підтримується");
+        char fname[MAX_TEXT];
+        expect_ident(fname);
+        while (is("[")) fty = array_ty(fty, parse_array_bound());
+        expect(";");
+        if (field_index(si, fname) >= 0) error("поле вже оголошено");
+        if (s->nfields == MAX_FIELDS) error("забагато полів структури");
+        int a = align_of(fty);
+        if (a > align) align = a;
+        offset = (offset + a - 1) / a * a;
+        Field* f = &s->fields[s->nfields++];
+        copy_str(f->name, fname, MAX_TEXT);
+        f->ty = fty;
+        f->offset = offset;
+        offset += size_of(fty);
+    }
+    expect(";");
+    s->align = align;
+    if (offset == 0) offset = 1;
+    s->size = (offset + align - 1) / align * align;
+}
+
+int parse_enum_value() {
+    bool negative = accept("-");
+    if (accept("+")) negative = false;
+    int value;
+    if (cur.kind == NUMBER || cur.kind == CHAR) {
+        value = cur.value;
+        advance();
+    } else if (cur.kind == IDENT) {
+        int item = find_enum_constant(cur.text);
+        if (item < 0) error("значення enum має бути сталою");
+        value = enum_constants[item].value;
+        advance();
+    } else {
+        error("очікувалось стале ціле значення");
+        return 0;
+    }
+    return negative ? -value : value;
+}
+
+// Stage 1 приймає звичайні іменовані enum як i32 та зберігає імена значень.
+// Це мінімальна форма, потрібна для тегів токенів і кодів інструкцій kcc.
+void parse_enum() {
+    expect("enum");
+    char type_name[MAX_TEXT];
+    expect_ident(type_name);
+    if (find_enum_type(type_name) >= 0 || find_enum_constant(type_name) >= 0 ||
+        find_func(type_name) >= 0 || find_global(type_name) >= 0)
+        error("ім'я enum уже використано");
+    if (nenum_types == MAX_ENUM_TYPES) error("забагато типів enum");
+    copy_str(enum_types[nenum_types++].name, type_name, MAX_TEXT);
+    expect("{");
+    int next_value = 0;
+    for (;;) {
+        char name[MAX_TEXT];
+        expect_ident(name);
+        if (find_enum_constant(name) >= 0 || find_enum_type(name) >= 0)
+            error("значення enum уже оголошено");
+        if (find_func(name) >= 0 || find_global(name) >= 0)
+            error("ім'я значення enum уже використано");
+        if (accept("=")) next_value = parse_enum_value();
+        if (nenum_constants == MAX_ENUM_CONSTANTS) error("забагато значень enum");
+        copy_str(enum_constants[nenum_constants].name, name, MAX_TEXT);
+        enum_constants[nenum_constants].value = next_value++;
+        nenum_constants++;
+        if (accept("}")) break;
+        expect(",");
+        if (accept("}")) break;  // дозволити кому після останнього значення
+    }
+    expect(";");
+}
+
+void parse_switch_body() {
+    while (!is("case") && !is("default") && !is("}")) {
+        if (cur.kind == END) error("незакритий switch");
+        parse_stmt();
+    }
+}
+
+// Обмежений switch для компілятора: послідовність груп case/default,
+// без неявного провалювання між різними групами. Сусідні case групуються.
+void parse_switch() {
+    expect("switch");
+    expect("(");
+    Ty switch_type = parse_assign();
+    if (switch_type == TY_VOID || is_pointer(switch_type) || switch_type == TY_NULLPTR)
+        error("switch потребує цілого значення");
+    convert(switch_type, TY_INT);
+    int value_temp = alloc_temp();
+    emit_local(OP_LOCAL_SET, value_temp);
+    expect(")");
+    expect("{");
+
+    open_block(OP_BLOCK, BLOCK_EMPTY);
+    int switch_label = depth - 1;
+    if (nbreaks == MAX_LOOPS) error("керування вкладено надто глибоко");
+    brk_label[nbreaks++] = switch_label;
+
+    int opened_ifs = 0;
+    int seen_values[MAX_SWITCH_CASES];
+    int nseen = 0;
+    bool first_group = true;
+    bool saw_default = false;
+
+    while (!accept("}")) {
+        if (accept("case")) {
+            if (saw_default) error("case не може йти після default");
+            int group_values[MAX_SWITCH_CASES];
+            int group_count = 0;
+            for (;;) {
+                if (group_count == MAX_SWITCH_CASES) error("забагато міток case");
+                int v = parse_enum_value();
+                for (int i = 0; i < nseen; ++i)
+                    if (seen_values[i] == v) error("значення case повторюється");
+                if (nseen == MAX_SWITCH_CASES) error("забагато міток case");
+                seen_values[nseen++] = v;
+                group_values[group_count++] = v;
+                expect(":");
+                if (!accept("case")) break;
+            }
+
+            if (!first_group) emit(OP_ELSE);
+            emit_local(OP_LOCAL_GET, value_temp);
+            emit_const(group_values[0]);
+            emit(OP_I32_EQ);
+            for (int i = 1; i < group_count; ++i) {
+                emit_local(OP_LOCAL_GET, value_temp);
+                emit_const(group_values[i]);
+                emit(OP_I32_EQ);
+                emit(OP_I32_OR);
+            }
+            open_block(OP_IF, BLOCK_EMPTY);
+            opened_ifs++;
+            parse_switch_body();
+            first_group = false;
+        } else if (accept("default")) {
+            if (saw_default) error("default повторюється");
+            expect(":");
+            saw_default = true;
+            if (!first_group) emit(OP_ELSE);
+            parse_switch_body();
+            if (!is("}")) error("default має бути останньою міткою switch");
+            if (first_group) first_group = false;
+        } else {
+            error("очікувалась мітка case або default");
+        }
+    }
+
+    while (opened_ifs > 0) {
+        close_block();
+        opened_ifs--;
+    }
+    close_block();
+    nbreaks--;
 }
 
 void parse_function() {
@@ -1166,24 +2532,30 @@ void parse_function() {
         advance();
         imported = true;
     }
-    Ty ret = parse_type();
+    bool ret_const = false;
+    Ty ret = parse_type(&ret_const);
+    if (is_reference(ret)) error("функція не повертає посилання");
     char name[MAX_TEXT];
     expect_ident(name);
     if (!is("(")) {
         if (imported) error("extern \"C\" підтримується лише для функцій");
-        parse_global_decl(ret, name);
+        parse_global_decl(ret, name, ret_const);
         return;
     }
+    if (is_struct(ret)) error("структура за значенням у результаті поки не підтримується");
     expect("(");
     Ty params[MAX_PARAMS];
+    bool param_const[MAX_PARAMS];
     char pnames[MAX_PARAMS][MAX_TEXT];
     int n = 0;
     if (is("void") && nxt.kind == PUNCT && same(nxt.text, ")")) advance();
     if (!is(")")) {
         for (;;) {
             if (n == MAX_PARAMS) error("забагато параметрів");
-            params[n] = parse_type();
+            param_const[n] = false;
+            params[n] = parse_type(&param_const[n]);
             if (params[n] == TY_VOID) error("параметр не може мати тип void");
+            if (is_struct(params[n])) error("структура за значенням у параметрі поки не підтримується");
             pnames[n][0] = '\0';
             if (cur.kind == IDENT) expect_ident(pnames[n]);
             ++n;
@@ -1204,29 +2576,63 @@ void parse_function() {
     nlocals = 0;
     next_index = 0;
     scope_depth = 0;
-    depth = 1;  // тіло функції — неявний блок
+    depth = 1;
     nloops = 0;
+    nbreaks = 0;
     open_scope();
-    for (int i = 0; i < n; ++i) add_local(pnames[i][0] ? pnames[i] : "", params[i]);
+    for (int i = 0; i < n; ++i) add_local(pnames[i][0] ? pnames[i] : "", params[i], param_const[i]);
+
+    // Параметри й локальні скаляри зберігаються у кадрі лінійної пам'яті.
+    wasm_temp_base = n;
+    wasm_temp_count = 0;
+    frame_base_local = alloc_temp();
+    open_block(OP_BLOCK, ret == TY_VOID ? BLOCK_EMPTY : BLOCK_I32);
+    function_return_label = depth - 1;
+
     expect("{");
     while (!accept("}")) {
         if (cur.kind == END) error("незакрите тіло функції");
         parse_stmt();
     }
     close_scope();
-    if (ret != TY_VOID) emit_const(0);  // дійшли до кінця без return: 0, як main у C++
+    if (ret != TY_VOID) emit_const(0);
+    close_block();
+    emit_local(OP_LOCAL_GET, frame_base_local);
+    emit_wasm_global_set(STACK_POINTER_GLOBAL);
+    emit(OP_RETURN);
     emit(OP_END);
 
-    // Запис для секції коду: локалі (усі i32 однією групою) і сам код.
+    int frame_bytes = next_index * 4;
     Buf entry;
     buf_init(entry);
-    int extra = next_index - n;
-    if (extra > 0) {
+    code = &entry;
+    if (wasm_temp_count > 0) {
         buf_uleb(entry, 1u);
-        buf_uleb(entry, static_cast<unsigned>(extra));
+        buf_uleb(entry, static_cast<unsigned>(wasm_temp_count));
         buf_byte(entry, 0x7f);
     } else {
         buf_uleb(entry, 0u);
+    }
+    emit_wasm_global_get(STACK_POINTER_GLOBAL);
+    emit_local(OP_LOCAL_SET, frame_base_local);
+    // Не дозволяти кадрам зростати вниз у зарезервовані адреси глобальних даних.
+    emit_wasm_global_get(STACK_POINTER_GLOBAL);
+    emit_const(frame_bytes);
+    emit(OP_I32_SUB);
+    emit_const(STACK_MIN_ADDRESS);
+    emit(OP_I32_LT_S);
+    emit(OP_IF);
+    emit(BLOCK_EMPTY);
+    emit(OP_UNREACHABLE);
+    emit(OP_END);
+    emit_wasm_global_get(STACK_POINTER_GLOBAL);
+    emit_const(frame_bytes);
+    emit(OP_I32_SUB);
+    emit_wasm_global_set(STACK_POINTER_GLOBAL);
+    for (int i = 0; i < n; ++i) {
+        emit_local_address(i);
+        emit_local(OP_LOCAL_GET, i);
+        emit_i32_store();
     }
     buf_bytes(entry, body);
     buf_free(body);
@@ -1298,6 +2704,24 @@ void write_module() {
     buf_uleb(sec, 1u);
     buf_section(out, 5, sec);
 
+    // 6: верхівка стека (росте вниз від 65536) і початок купи new (росте вгору
+    // від даних; дані закінчуються на 4 + nglobals * 4).
+    sec.len = 0;
+    buf_uleb(sec, 2u);
+    buf_byte(sec, 0x7f);
+    buf_byte(sec, 0x01);
+    buf_byte(sec, 0x41);
+    buf_sleb(sec, 65536);
+    buf_byte(sec, 0x0b);
+    buf_byte(sec, 0x7f);
+    buf_byte(sec, 0x01);
+    buf_byte(sec, 0x41);
+    int heap_start = 4 + nglobals * 4;
+    while (heap_start % 8 != 0) ++heap_start;
+    buf_sleb(sec, heap_start);
+    buf_byte(sec, 0x0b);
+    buf_section(out, 6, sec);
+
     // 7: експорт main і memory
     sec.len = 0;
     buf_uleb(sec, 2u);
@@ -1326,14 +2750,8 @@ void write_module() {
         buf_byte(sec, 0x41);  // i32.const
         buf_sleb(sec, 4);
         buf_byte(sec, 0x0b);  // end
-        buf_uleb(sec, static_cast<unsigned>(nglobals * 4));
-        for (int i = 0; i < nglobals; ++i) {
-            unsigned value = static_cast<unsigned>(globals[i].initial);
-            buf_byte(sec, static_cast<int>(value & 0xffu));
-            buf_byte(sec, static_cast<int>((value >> 8) & 0xffu));
-            buf_byte(sec, static_cast<int>((value >> 16) & 0xffu));
-            buf_byte(sec, static_cast<int>((value >> 24) & 0xffu));
-        }
+        buf_uleb(sec, static_cast<unsigned>(global_bytes));
+        for (int i = 0; i < global_bytes; ++i) buf_byte(sec, gdata[i] & 0xff);
         buf_section(out, 11, sec);
     }
 
@@ -1351,8 +2769,13 @@ int main() {
     lx.ahead = getchar();
     lx.line = 1;
     lex(nxt);
+    lex(after_nxt);
     advance();
-    while (cur.kind != END) parse_function();
+    while (cur.kind != END) {
+        if (is("enum")) parse_enum();
+        else if (is("struct")) parse_struct();
+        else parse_function();
+    }
     write_module();
     for (int i = 0; i < nfuncs; ++i)
         if (funcs[i].code.data) buf_free(funcs[i].code);
