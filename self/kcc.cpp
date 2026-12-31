@@ -1975,10 +1975,22 @@ Ty parse_rel() {
         copy_str(operation, cur.text, MAX_TEXT);
         advance();
         Ty right = parse_shift();
-        bool unsigned_compare = t == TY_UINT || right == TY_UINT;
+        // Порівняння адрес (як у Stage 0): сумісні вказівники або nullptr,
+        // беззнакове порівняння, без convert у число.
+        bool addresses = is_pointer(t) || is_pointer(right) ||
+                         t == TY_NULLPTR || right == TY_NULLPTR;
+        if (addresses) {
+            bool compatible = t == right || compatible_pointer_types(t, right) ||
+                (t == TY_NULLPTR && is_pointer(right)) ||
+                (right == TY_NULLPTR && is_pointer(t));
+            if (!compatible) error("несумісні типи вказівників");
+        }
+        bool unsigned_compare = addresses || t == TY_UINT || right == TY_UINT;
         Ty compare_type = unsigned_compare ? TY_UINT : TY_INT;
-        convert(t, compare_type);
-        convert(right, compare_type);
+        if (!addresses) {
+            convert(t, compare_type);
+            convert(right, compare_type);
+        }
         int op = same(operation, "<") ? (unsigned_compare ? OP_I32_LT_U : OP_I32_LT_S) :
                  same(operation, ">") ? (unsigned_compare ? OP_I32_GT_U : OP_I32_GT_S) :
                  same(operation, "<=") ? (unsigned_compare ? OP_I32_LE_U : OP_I32_LE_S) :
