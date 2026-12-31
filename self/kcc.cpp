@@ -128,6 +128,7 @@ void buf_section(Buf& out, int id, const Buf& content) {
 enum Kind { END, IDENT, NUMBER, CHAR, STRING, PUNCT };
 
 const int MAX_TEXT = 64;
+const int MAX_STRING_LITERAL = 128;  // байти літералу після розкриття escape-послідовностей
 
 struct Token {
     Kind kind;
@@ -135,6 +136,8 @@ struct Token {
     int value;
     bool unsigned_literal;
     char text[MAX_TEXT];
+    char sval[MAX_STRING_LITERAL];  // вміст рядкового літералу без лапок
+    int slen;
 };
 
 struct Lexer {
@@ -295,14 +298,20 @@ void lex(Token& t) {
         t.text[1] = '\0';
         return;
     }
-    if (lx.ch == '"') {  // поки лише для extern "C"
+    if (lx.ch == '"') {
         next_char();
+        int n = 0;
         while (lx.ch != '"') {
             if (lx.ch == -1 || lx.ch == '\n') error("незакритий рядок");
-            take(t);
+            int c = lx.ch;
+            if (c == '\\') c = escape();
+            else next_char();
+            if (n == MAX_STRING_LITERAL - 1) error("рядковий літерал задовгий");
+            t.sval[n++] = static_cast<char>(c);
         }
         next_char();
-        t.text[t.value] = '\0';
+        t.sval[n] = '\0';
+        t.slen = n;
         t.kind = STRING;
         return;
     }
@@ -358,10 +367,10 @@ enum Ty {
     TY_INT_REF, TY_UINT_REF, TY_BOOL_REF, TY_CHAR_REF,
     TY_CONST_INT_REF, TY_CONST_UINT_REF, TY_CONST_BOOL_REF, TY_CONST_CHAR_REF,
     TY_NULLPTR,
-    // Номери структур (TY_STRUCT_BASE..TY_STRUCT_PTR_BASE+MAX_STRUCTS-1) лежать
-    // поза перелічувачами, тож межа тримає весь діапазон у межах enum: інакше
-    // читання такого Ty — невизначена поведінка в C++ (ловить UBSan).
-    TY_LIMIT = 600
+    // Номери структур, посилань на них і масивів лежать поза перелічувачами
+    // (100..600+), тож межа тримає весь діапазон у межах enum: інакше читання
+    // такого Ty — невизначена поведінка в C++ (ловить UBSan).
+    TY_LIMIT = 1023
 };
 
 // Структура - це Ty з індексом у таблиці structs; вказівник на структуру -
@@ -595,9 +604,42 @@ const int MAX_SWITCH_CASES = 64;
 // не заходить нижче STACK_MIN_ADDRESS. Структури в глобальних змінних
 // займають свій розмір, тож межа - стала, а не 4 + nglobals * 4.
 const int GLOBAL_DATA_MAX = 4096;
-const int STACK_MIN_ADDRESS = 4 + GLOBAL_DATA_MAX;
 int global_bytes = 0;
 char gdata[GLOBAL_DATA_MAX];
+// Рядкові літерали: унікальні байти лежать у пулі, у модулі вони йдуть
+// окремим сегментом даних за адресою STR_BASE — вище глобальних, нижче
+// резерву стека. Однакові літерали ділять одну копію, як у Stage 0.
+const int STR_BASE = 4 + GLOBAL_DATA_MAX;
+const int STR_POOL_MAX = 8192;
+const int MAX_STRINGS = 256;
+const int STACK_MIN_ADDRESS = STR_BASE + STR_POOL_MAX;
+char str_pool[STR_POOL_MAX];
+int str_pool_len = 0;
+int str_off[MAX_STRINGS];
+int str_size[MAX_STRINGS];
+int nstrings = 0;
+
+bool bytes_equal(const char* a, const char* b, int len) {
+    for (int i = 0; i < len; ++i)
+        if (a[i] != b[i]) return false;
+    return true;
+}
+
+// Номер літералу в таблиці; однакові байти — та сама копія.
+int add_string(const char* bytes, int len) {
+    for (int i = 0; i < nstrings; ++i)
+        if (str_size[i] == len && bytes_equal(str_pool + str_off[i], bytes, len)) return i;
+    if (nstrings == MAX_STRINGS) error("забагато рядкових літералів");
+    if (str_pool_len + len + 1 > STR_POOL_MAX) error("рядкові літерали не вміщуються в дані");
+    int off = str_pool_len;
+    for (int i = 0; i < len; ++i) str_pool[off + i] = bytes[i];
+    str_pool[off + len] = 0;
+    str_pool_len = off + len + 1;
+    str_off[nstrings] = off;
+    str_size[nstrings] = len;
+    ++nstrings;
+    return nstrings - 1;
+}
 const int MAX_LOOPS = 32;
 
 Func funcs[MAX_FUNCS];
@@ -1174,6 +1216,21 @@ Ty array_index_expr(Ty aty) {
 }
 
 Ty parse_primary() {
+    if (cur.kind == STRING) {
+        // Рядковий літерал — адреса його байтів у даних модуля, тип const char*.
+        // Сусідні літерали склеюються: "ab" "cd" == "abcd", як у C++.
+        char joined[MAX_STRING_LITERAL * 2];
+        int jlen = 0;
+        while (cur.kind == STRING) {
+            if (jlen + cur.slen > MAX_STRING_LITERAL * 2 - 1) error("рядковий літерал задовгий");
+            for (int i = 0; i < cur.slen; ++i) joined[jlen + i] = cur.sval[i];
+            jlen += cur.slen;
+            advance();
+        }
+        int id = add_string(joined, jlen);
+        emit_const(STR_BASE + str_off[id]);
+        return TY_CONST_CHAR_PTR;
+    }
     if (cur.kind == NUMBER || cur.kind == CHAR) {
         bool is_unsigned = cur.kind == NUMBER && cur.unsigned_literal;
         emit_const(cur.value);
@@ -2528,7 +2585,8 @@ void parse_switch() {
 void parse_function() {
     bool imported = false;
     if (accept("extern")) {
-        if (cur.kind != STRING || !same(cur.text, "C")) error("підтримується лише extern \"C\"");
+        if (cur.kind != STRING || cur.slen != 1 || cur.sval[0] != 'C')
+            error("підтримується лише extern \"C\"");
         advance();
         imported = true;
     }
@@ -2716,7 +2774,7 @@ void write_module() {
     buf_byte(sec, 0x7f);
     buf_byte(sec, 0x01);
     buf_byte(sec, 0x41);
-    int heap_start = 4 + nglobals * 4;
+    int heap_start = STACK_MIN_ADDRESS;
     while (heap_start % 8 != 0) ++heap_start;
     buf_sleb(sec, heap_start);
     buf_byte(sec, 0x0b);
@@ -2742,16 +2800,30 @@ void write_module() {
     }
     buf_section(out, 10, sec);
 
-    // 11: глобальні значення в лінійній пам'яті, починаючи з адреси 4.
-    if (nglobals > 0) {
+    // 11: дані в лінійній пам'яті: глобальні від адреси 4, рядкові літерали
+    // від STR_BASE. Порожній сегмент не пишемо.
+    if (nglobals > 0 || str_pool_len > 0) {
         sec.len = 0;
-        buf_uleb(sec, 1u);
-        buf_byte(sec, 0x00);  // активний сегмент пам'яті 0
-        buf_byte(sec, 0x41);  // i32.const
-        buf_sleb(sec, 4);
-        buf_byte(sec, 0x0b);  // end
-        buf_uleb(sec, static_cast<unsigned>(global_bytes));
-        for (int i = 0; i < global_bytes; ++i) buf_byte(sec, gdata[i] & 0xff);
+        int segments = 0;
+        if (nglobals > 0) ++segments;
+        if (str_pool_len > 0) ++segments;
+        buf_uleb(sec, static_cast<unsigned>(segments));
+        if (nglobals > 0) {
+            buf_byte(sec, 0x00);  // активний сегмент пам'яті 0
+            buf_byte(sec, 0x41);  // i32.const
+            buf_sleb(sec, 4);
+            buf_byte(sec, 0x0b);  // end
+            buf_uleb(sec, static_cast<unsigned>(global_bytes));
+            for (int i = 0; i < global_bytes; ++i) buf_byte(sec, gdata[i] & 0xff);
+        }
+        if (str_pool_len > 0) {
+            buf_byte(sec, 0x00);
+            buf_byte(sec, 0x41);
+            buf_sleb(sec, STR_BASE);
+            buf_byte(sec, 0x0b);
+            buf_uleb(sec, static_cast<unsigned>(str_pool_len));
+            for (int i = 0; i < str_pool_len; ++i) buf_byte(sec, str_pool[i] & 0xff);
+        }
         buf_section(out, 11, sec);
     }
 
