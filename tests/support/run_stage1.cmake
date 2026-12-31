@@ -42,6 +42,30 @@ if(NOT EXISTS ${input})
   file(WRITE ${WORK}/empty.in "")
   set(input ${WORK}/empty.in)
 endif()
+
+# // stage1-runtime-error: текст — Stage 1 і Stage 0 мають завершитися
+# однаковою runtime-помилкою (код 134, однаковий stderr і stdout).
+file(STRINGS ${SRC} expect_runtime_error REGEX "^// stage1-runtime-error: " ENCODING UTF-8)
+if(expect_runtime_error)
+  string(REGEX REPLACE "^// stage1-runtime-error: *" "" expected_runtime_error "${expect_runtime_error}")
+  execute_process(COMMAND ${NODE} ${RUNNER} ${WORK}/prog.stage1.wasm INPUT_FILE ${input}
+    RESULT_VARIABLE rc1 OUTPUT_VARIABLE out1 ERROR_VARIABLE err1)
+  execute_process(COMMAND ${NODE} ${RUNNER} ${WORK}/prog.stage0.wasm INPUT_FILE ${input}
+    RESULT_VARIABLE rc0 OUTPUT_VARIABLE out0 ERROR_VARIABLE err0)
+  if(NOT rc1 EQUAL 134 OR NOT rc0 EQUAL 134)
+    message(FATAL_ERROR "runtime-код: Stage 1 — ${rc1}, Stage 0 — ${rc0}; stderr:\nStage 1: ${err1}\nStage 0: ${err0}")
+  endif()
+  if(NOT "${out1}" STREQUAL "${out0}" OR NOT "${err1}" STREQUAL "${err0}")
+    message(FATAL_ERROR "runtime-поведінка Stage 1 і Stage 0 різниться:\nStage 1 stdout: ${out1}\nStage 0 stdout: ${out0}\nStage 1 stderr: ${err1}\nStage 0 stderr: ${err0}")
+  endif()
+  string(FIND "${err1}" "${expected_runtime_error}" at)
+  if(at EQUAL -1)
+    message(FATAL_ERROR "очікував runtime-помилку '${expected_runtime_error}', а маємо:\n${err1}")
+  endif()
+  message(STATUS "OK: Stage 1/Stage 0 runtime-помилка: ${expected_runtime_error}")
+  return()
+endif()
+
 execute_process(COMMAND ${NODE} ${RUNNER} ${WORK}/prog.stage1.wasm INPUT_FILE ${input}
   RESULT_VARIABLE rc1 OUTPUT_VARIABLE out1 ERROR_VARIABLE err1)
 execute_process(COMMAND ${NODE} ${RUNNER} ${WORK}/prog.stage0.wasm INPUT_FILE ${input}
