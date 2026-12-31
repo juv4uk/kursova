@@ -6,14 +6,14 @@
 // стіна самозбірки. Воно може лише зростати: менше за базове — регресія, і
 // тест падає. Коли Stage 1 збере весь файл (код 0 і повний .wasm), друкуємо
 // SELF-COMPILE-OK і тест проходить.
-import { readFileSync, writeFileSync, mkdtempSync, rmSync } from "node:fs";
+import { readFileSync, existsSync, mkdtempSync, rmSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const [stage1, source, baselinePath, runner] = process.argv.slice(2);
-if (!stage1 || !source || !baselinePath || !runner) {
-  console.error("вжиток: check_self_progress.mjs <kcc-stage1.wasm> <self/kcc.cpp> <база.txt> <run_wasm.mjs>");
+const [kcc, source, baselinePath, runner] = process.argv.slice(2);
+if (!kcc || !source || !baselinePath || !runner) {
+  console.error("вжиток: check_self_progress.mjs <kcc stage 0> <self/kcc.cpp> <база.txt> <run_wasm.mjs>");
   process.exit(2);
 }
 
@@ -25,18 +25,21 @@ if (!baselineMatch) {
 }
 const baseline = Number(baselineMatch[1]);
 
+// Stage 1 збирає сам Stage 0 — так само, як у run_stage1.cmake, бо ціль
+// kcc-stage1 не входить у збірку за замовчуванням і до ctest її може ще не бути.
 const work = mkdtempSync(join(tmpdir(), "kcc-self-progress-"));
-const outPath = join(work, "self.wasm");
+const stage1 = join(work, "kcc-stage1.wasm");
+const built = spawnSync(kcc, [source, "-o", stage1], { maxBuffer: 64 * 1024 * 1024 });
+if (built.status !== 0 || !existsSync(stage1)) {
+  console.error(`FAIL: Stage 0 не зібрав ${source}: код ${built.status}`);
+  console.error((built.stderr || Buffer.alloc(0)).toString("utf8"));
+  rmSync(work, { recursive: true, force: true });
+  process.exit(1);
+}
 const r = spawnSync(process.execPath, [runner, stage1], {
   input: readFileSync(source),
   maxBuffer: 64 * 1024 * 1024,
 });
-try {
-  writeFileSync(outPath, r.stdout || Buffer.alloc(0));
-} catch (e) {
-  rmSync(work, { recursive: true, force: true });
-  throw e;
-}
 const out = r.stdout || Buffer.alloc(0);
 
 if (r.status === 0) {

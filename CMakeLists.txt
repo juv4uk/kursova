@@ -204,7 +204,7 @@ if(NODE_EXECUTABLE)
   # Число в tests/stage1-self-progress.txt може лише зростати (ратчет).
   add_test(NAME stage1_self_progress
     COMMAND ${NODE_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/support/check_self_progress.mjs
-            ${KCC_STAGE1_WASM} ${KCC_STAGE1} ${CMAKE_SOURCE_DIR}/tests/stage1-self-progress.txt
+            $<TARGET_FILE:kcc> ${KCC_STAGE1} ${CMAKE_SOURCE_DIR}/tests/stage1-self-progress.txt
             ${CMAKE_SOURCE_DIR}/tests/support/run_wasm.mjs)
 
   # JS самих сторінок під node з підробкою DOM
