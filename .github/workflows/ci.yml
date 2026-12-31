@@ -188,6 +188,7 @@ jobs:
           test -s release-assets/kcc-linux-gcc-asan
           test -s release-assets/kursova-linux-clang
           test -s release-assets/kcc-linux-clang
+          chmod +x release-assets/kcc-linux-clang
           test -s release-assets/kursova-windows-msvc.exe
           test -s release-assets/kcc-windows-msvc.exe
           compgen -G 'release-assets/kcc-*.html' >/dev/null
