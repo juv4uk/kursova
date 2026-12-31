@@ -2523,7 +2523,6 @@ void parse_struct() {
         if (cur.kind == END) error("незакритий struct");
         Ty fty = parse_type(nullptr);
         if (fty == TY_VOID) error("поле не може мати тип void");
-        if (is_struct(fty)) error("вкладена структура полем поки не підтримується");
         char fname[MAX_TEXT];
         expect_ident(fname);
         while (is("[")) fty = array_ty(fty, parse_array_bound());
