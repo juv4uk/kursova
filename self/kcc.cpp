@@ -2293,29 +2293,15 @@ void parse_expr_stmt() {
 void parse_stmt();
 void parse_switch();
 
+// Сталий обчислювач оголошено нижче, але межі масивів також використовують
+// арифметичні вирази на кшталт MAX_STRING_LITERAL * 2.
+int parse_global_const_add();
+
 // int a = 1, b; — локалі wasm; без значення змінна дістає 0 (і в циклі теж).
-// Межа масиву: ціле число, ім'я enum-сталої або const-глобальної.
+// Межа масиву — додатний цілий сталий вираз.
 int parse_array_bound() {
     expect("[");
-    int n = 0;
-    if (cur.kind == NUMBER) {
-        n = cur.value;
-        advance();
-    } else if (cur.kind == IDENT) {
-        int ec = find_enum_constant(cur.text);
-        int g = find_global(cur.text);
-        if (ec >= 0) {
-            n = enum_constants[ec].value;
-            advance();
-        } else if (g >= 0 && globals[g].is_const) {
-            n = globals[g].initial;
-            advance();
-        } else {
-            error("межа масиву має бути сталою");
-        }
-    } else {
-        error("очікувалась межа масиву");
-    }
+    int n = parse_global_const_add();
     expect("]");
     if (n <= 0) error("межа масиву має бути додатною");
     return n;
@@ -2532,11 +2518,9 @@ int declare_func(const char* name, Ty ret, int nparams, Ty* params, bool importe
     return f;
 }
 
-// Сталий вираз глобального ініціалізатора: обчислюється під час компіляції,
-// без генерації інструкцій для тіла функції. Ідентифікатори — лише enum
-// або раніше оголошені const-скаляри.
-int parse_global_const_add();
-
+// Сталий вираз ініціалізатора або межі масиву: обчислюється на етапі
+// компіляції без генерації інструкцій для тіла функції. Ідентифікатори —
+// лише enum або раніше оголошені const-скаляри.
 int parse_global_const_primary() {
     if (accept("(")) {
         int value = parse_global_const_add();
