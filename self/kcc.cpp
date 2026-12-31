@@ -899,6 +899,32 @@ Ty parse_assign() {
 }
 
 void parse_expr_stmt() {
+    // Запис через розіменований вказівник: *p = value.
+    if (accept("*")) {
+        Ty pointer = parse_unary();
+        Ty target;
+        if (pointer == TY_INT_PTR) target = TY_INT;
+        else if (pointer == TY_BOOL_PTR) target = TY_BOOL;
+        else if (pointer == TY_CHAR_PTR) target = TY_CHAR;
+        else error("записувати можна лише через типізований вказівник");
+
+        if (accept("=")) {
+            // Адреса й значення тимчасово живуть у wasm-локалях, бо store споживає обидва.
+            int address = add_local("", TY_INT)->index;
+            emit_local(OP_LOCAL_SET, address);
+            Ty value = parse_assign();
+            convert(value, target);
+            int temp = add_local("", TY_INT)->index;
+            emit_local(OP_LOCAL_SET, temp);
+            emit_local(OP_LOCAL_GET, address);
+            emit_local(OP_LOCAL_GET, temp);
+            emit_i32_store();
+        } else {
+            emit_i32_load();
+            emit(OP_DROP);
+        }
+        return;
+    }
     Ty t = parse_assign();
     if (t != TY_VOID) emit(OP_DROP);
 }
