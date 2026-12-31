@@ -1,4 +1,4 @@
-// stage1-error: вказівник не можна використовувати як число
+// stage1-error: несумісні типи вказівників
 int main() {
     int* value = nullptr;
     return value + 1;
