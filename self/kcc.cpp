@@ -678,6 +678,9 @@ const int STR_BASE = 4 + GLOBAL_DATA_MAX;
 const int STR_POOL_MAX = 32768;
 const int MAX_STRINGS = 512;
 const int STACK_MIN_ADDRESS = STR_BASE + STR_POOL_MAX;
+const int HEAP_START = (STACK_MIN_ADDRESS + 7) / 8 * 8;
+const int HEAP_NEW_TAG = 1262698496;
+const int HEAP_FREE_TAG = 1262702318;
 const int MEMORY_PAGES = 64;
 const int STACK_TOP = MEMORY_PAGES * 65536;
 char str_pool[STR_POOL_MAX];
@@ -978,7 +981,8 @@ void emit_wasm_global_set(int index) {
 }
 
 const int STACK_POINTER_GLOBAL = 0;
-const int HEAP_GLOBAL = 1;  // початок купи: росте вгору від даних, стек — вниз від 65536
+const int HEAP_GLOBAL = 1;
+const int FREE_LIST_GLOBAL = 2;
 
 void emit_local_address(int slot) {
     emit_wasm_global_get(STACK_POINTER_GLOBAL);
@@ -1029,6 +1033,207 @@ void emit_runtime_error(int error_code) {
     emit_const(error_code);
     emit(OP_CALL);
     buf_uleb(*code, static_cast<unsigned>(runtime_error));
+}
+
+void emit_heap_allocate(int byte_count_local, int pointer_local, int kind) {
+    int total_local = alloc_temp();
+    int cur_local = alloc_temp();
+    int prev_local = alloc_temp();
+    int header_local = alloc_temp();
+    int next_local = alloc_temp();
+    int block_size_local = alloc_temp();
+    int new_top_local = alloc_temp();
+    int found_local = alloc_temp();
+
+    // Заголовок має 8 байтів; повний блок вирівнюється на 8 байтів.
+    emit_local(OP_LOCAL_GET, byte_count_local);
+    emit_const(15);
+    emit(OP_I32_ADD);
+    emit_const(-8);
+    emit(OP_I32_AND);
+    emit_local(OP_LOCAL_SET, total_local);
+    emit_local(OP_LOCAL_GET, total_local);
+    emit_const(16);
+    emit(OP_I32_LT_U);
+    open_block(OP_IF, BLOCK_EMPTY);
+    emit_const(16);
+    emit_local(OP_LOCAL_SET, total_local);
+    close_block();
+
+    // First-fit: вільний список зберігає посилання в першому слові payload.
+    emit_wasm_global_get(FREE_LIST_GLOBAL);
+    emit_local(OP_LOCAL_SET, cur_local);
+    emit_const(0);
+    emit_local(OP_LOCAL_SET, prev_local);
+    emit_const(0);
+    emit_local(OP_LOCAL_SET, found_local);
+    open_block(OP_BLOCK, BLOCK_EMPTY);
+    int search_end = depth - 1;
+    open_block(OP_LOOP, BLOCK_EMPTY);
+    int search_loop = depth - 1;
+
+    emit_local(OP_LOCAL_GET, cur_local);
+    emit(OP_I32_EQZ);
+    emit_br(OP_BR_IF, search_end);
+
+    emit_local(OP_LOCAL_GET, cur_local);
+    emit_const(8);
+    emit(OP_I32_SUB);
+    emit_local(OP_LOCAL_SET, header_local);
+    emit_local(OP_LOCAL_GET, header_local);
+    emit_i32_load();
+    emit_local(OP_LOCAL_SET, block_size_local);
+
+    emit_local(OP_LOCAL_GET, block_size_local);
+    emit_local(OP_LOCAL_GET, total_local);
+    emit(OP_I32_GE_U);
+    open_block(OP_IF, BLOCK_EMPTY);
+
+    emit_local(OP_LOCAL_GET, cur_local);
+    emit_i32_load();
+    emit_local(OP_LOCAL_SET, next_local);
+
+    emit_local(OP_LOCAL_GET, prev_local);
+    emit(OP_I32_EQZ);
+    open_block(OP_IF, BLOCK_EMPTY);
+    emit_local(OP_LOCAL_GET, next_local);
+    emit_wasm_global_set(FREE_LIST_GLOBAL);
+    emit(OP_ELSE);
+    emit_local(OP_LOCAL_GET, prev_local);
+    emit_local(OP_LOCAL_GET, next_local);
+    emit_i32_store();
+    close_block();
+
+    emit_local(OP_LOCAL_GET, header_local);
+    emit_const(4);
+    emit(OP_I32_ADD);
+    emit_const(HEAP_NEW_TAG + kind);
+    emit_i32_store();
+    emit_local(OP_LOCAL_GET, cur_local);
+    emit_local(OP_LOCAL_SET, pointer_local);
+    emit_const(1);
+    emit_local(OP_LOCAL_SET, found_local);
+    emit_br(OP_BR, search_end);
+    close_block();
+
+    emit_local(OP_LOCAL_GET, cur_local);
+    emit_local(OP_LOCAL_SET, prev_local);
+    emit_local(OP_LOCAL_GET, cur_local);
+    emit_i32_load();
+    emit_local(OP_LOCAL_SET, cur_local);
+    emit_br(OP_BR, search_loop);
+    close_block();
+    close_block();
+
+    // Якщо вільного блока не знайшлося — виділяємо з вершини купи.
+    emit_local(OP_LOCAL_GET, found_local);
+    emit(OP_I32_EQZ);
+    open_block(OP_IF, BLOCK_EMPTY);
+    emit_wasm_global_get(HEAP_GLOBAL);
+    emit_local(OP_LOCAL_SET, header_local);
+    emit_local(OP_LOCAL_GET, header_local);
+    emit_local(OP_LOCAL_GET, total_local);
+    emit(OP_I32_ADD);
+    emit_local(OP_LOCAL_SET, new_top_local);
+
+    emit_local(OP_LOCAL_GET, new_top_local);
+    emit_wasm_global_get(STACK_POINTER_GLOBAL);
+    emit(OP_I32_GT_U);
+    open_block(OP_IF, BLOCK_EMPTY);
+    emit_runtime_error(8);
+    close_block();
+
+    emit_local(OP_LOCAL_GET, header_local);
+    emit_local(OP_LOCAL_GET, total_local);
+    emit_i32_store();
+    emit_local(OP_LOCAL_GET, header_local);
+    emit_const(4);
+    emit(OP_I32_ADD);
+    emit_const(HEAP_NEW_TAG + kind);
+    emit_i32_store();
+    emit_local(OP_LOCAL_GET, new_top_local);
+    emit_wasm_global_set(HEAP_GLOBAL);
+    emit_local(OP_LOCAL_GET, header_local);
+    emit_const(8);
+    emit(OP_I32_ADD);
+    emit_local(OP_LOCAL_SET, pointer_local);
+    close_block();
+}
+
+void emit_heap_deallocate(int pointer_local, int kind) {
+    int header_local = alloc_temp();
+    int tag_local = alloc_temp();
+
+    // delete nullptr — порожня операція.
+    emit_local(OP_LOCAL_GET, pointer_local);
+    emit(OP_I32_EQZ);
+    emit(OP_I32_EQZ);
+    open_block(OP_IF, BLOCK_EMPTY);
+
+    // Адреса має бути вирівняним payload-блоком усередині купи.
+    emit_local(OP_LOCAL_GET, pointer_local);
+    emit_const(HEAP_START + 8);
+    emit(OP_I32_LT_U);
+    emit_local(OP_LOCAL_GET, pointer_local);
+    emit_wasm_global_get(HEAP_GLOBAL);
+    emit(OP_I32_GE_U);
+    emit(OP_I32_OR);
+    emit_local(OP_LOCAL_GET, pointer_local);
+    emit_const(7);
+    emit(OP_I32_AND);
+    emit_const(0);
+    emit(OP_I32_NE);
+    emit(OP_I32_OR);
+    open_block(OP_IF, BLOCK_EMPTY);
+    emit_runtime_error(5);
+    close_block();
+
+    emit_local(OP_LOCAL_GET, pointer_local);
+    emit_const(8);
+    emit(OP_I32_SUB);
+    emit_local(OP_LOCAL_SET, header_local);
+    emit_local(OP_LOCAL_GET, header_local);
+    emit_const(4);
+    emit(OP_I32_ADD);
+    emit_i32_load();
+    emit_local(OP_LOCAL_SET, tag_local);
+
+    emit_local(OP_LOCAL_GET, tag_local);
+    emit_const(HEAP_FREE_TAG);
+    emit(OP_I32_EQ);
+    open_block(OP_IF, BLOCK_EMPTY);
+    emit_runtime_error(4);
+    close_block();
+
+    emit_local(OP_LOCAL_GET, tag_local);
+    emit_const(HEAP_NEW_TAG + 1);
+    emit(OP_I32_NE);
+    emit_local(OP_LOCAL_GET, tag_local);
+    emit_const(HEAP_NEW_TAG + 2);
+    emit(OP_I32_NE);
+    emit(OP_I32_AND);
+    open_block(OP_IF, BLOCK_EMPTY);
+    emit_runtime_error(5);
+    close_block();
+
+    emit_local(OP_LOCAL_GET, tag_local);
+    emit_const(HEAP_NEW_TAG + kind);
+    emit(OP_I32_NE);
+    open_block(OP_IF, BLOCK_EMPTY);
+    emit_runtime_error(6);
+    close_block();
+
+    emit_local(OP_LOCAL_GET, header_local);
+    emit_const(4);
+    emit(OP_I32_ADD);
+    emit_const(HEAP_FREE_TAG);
+    emit_i32_store();
+    emit_local(OP_LOCAL_GET, pointer_local);
+    emit_wasm_global_get(FREE_LIST_GLOBAL);
+    emit_i32_store();
+    emit_local(OP_LOCAL_GET, pointer_local);
+    emit_wasm_global_set(FREE_LIST_GLOBAL);
+    close_block();
 }
 
 void emit_br(int op, int label) {
@@ -1526,11 +1731,33 @@ Ty parse_unary() {
         Ty pointer = make_pointer_type(element, false);
         if (pointer == TY_VOID) error("new для цього типу поки не підтримується");
         bool paren_init = false;
+        bool array_new = false;
         int init_temp = -1;
+        int count_temp = -1;
         if (accept("[")) {
+            array_new = true;
             Ty count = parse_assign();
             expect("]");
             convert(count, TY_INT);
+            count_temp = alloc_temp();
+            emit_local(OP_LOCAL_SET, count_temp);
+
+            emit_local(OP_LOCAL_GET, count_temp);
+            emit_const(0);
+            emit(OP_I32_LT_S);
+            open_block(OP_IF, BLOCK_EMPTY);
+            emit_runtime_error(7);
+            close_block();
+
+            int element_size = pointer_element_size(pointer);
+            int max_count = (STACK_TOP - HEAP_START - 16) / element_size;
+            emit_local(OP_LOCAL_GET, count_temp);
+            emit_const(max_count);
+            emit(OP_I32_GT_U);
+            open_block(OP_IF, BLOCK_EMPTY);
+            emit_runtime_error(8);
+            close_block();
+            emit_local(OP_LOCAL_GET, count_temp);
         } else {
             // new T() — нульове значення, new T(v) — зі значенням v.
             if (accept("(")) {
@@ -1548,25 +1775,8 @@ Ty parse_unary() {
         emit(OP_I32_MUL);
         int size_temp = alloc_temp();
         emit_local(OP_LOCAL_SET, size_temp);
-        emit_local(OP_LOCAL_GET, size_temp);
-        emit_const(0);
-        emit(OP_I32_LT_S);
-        open_block(OP_IF, BLOCK_EMPTY);
-        emit_runtime_error(7);
-        close_block();
         int pointer_temp = alloc_temp();
-        emit_wasm_global_get(HEAP_GLOBAL);
-        emit_local(OP_LOCAL_SET, pointer_temp);
-        emit_wasm_global_get(HEAP_GLOBAL);
-        emit_local(OP_LOCAL_GET, size_temp);
-        emit(OP_I32_ADD);
-        emit_wasm_global_set(HEAP_GLOBAL);
-        emit_wasm_global_get(HEAP_GLOBAL);
-        emit_wasm_global_get(STACK_POINTER_GLOBAL);
-        emit(OP_I32_GT_U);
-        open_block(OP_IF, BLOCK_EMPTY);
-        emit_runtime_error(8);
-        close_block();
+        emit_heap_allocate(size_temp, pointer_temp, array_new ? 2 : 1);
         emit_local(OP_LOCAL_GET, pointer_temp);
         if (paren_init) {
             if (init_temp >= 0) {
@@ -2730,10 +2940,17 @@ void parse_stmt() {
         emit_br(OP_BR, cont_label[nloops - 1]);
         expect(";");
     } else if (accept("delete")) {
-        if (accept("[")) expect("]");
+        bool array_delete = accept("[");
+        if (array_delete) expect("]");
         Ty pointer = parse_assign();
-        if (!is_pointer(pointer)) error("delete потребує типізований вказівник");
-        emit(OP_DROP);
+        if (pointer == TY_NULLPTR) {
+            emit(OP_DROP);
+        } else {
+            if (!is_pointer(pointer)) error("delete потребує типізований вказівник");
+            int pointer_temp = alloc_temp();
+            emit_local(OP_LOCAL_SET, pointer_temp);
+            emit_heap_deallocate(pointer_temp, array_delete ? 2 : 1);
+        }
         expect(";");
     } else if (accept(";")) {
     } else {
@@ -3354,18 +3571,24 @@ void write_module() {
     // 6: верхівка стека (росте вниз від STACK_TOP) і початок купи new (росте
     // вгору від даних і рядків).
     sec.len = 0;
-    buf_uleb(sec, 2u);
+    buf_uleb(sec, 3u);
+    // Верхівка стека.
     buf_byte(sec, 0x7f);
     buf_byte(sec, 0x01);
     buf_byte(sec, 0x41);
     buf_sleb(sec, STACK_TOP);
     buf_byte(sec, 0x0b);
+    // Вершина купи.
     buf_byte(sec, 0x7f);
     buf_byte(sec, 0x01);
     buf_byte(sec, 0x41);
-    int heap_start = STACK_MIN_ADDRESS;
-    while (heap_start % 8 != 0) ++heap_start;
-    buf_sleb(sec, heap_start);
+    buf_sleb(sec, HEAP_START);
+    buf_byte(sec, 0x0b);
+    // Початок списку вільних блоків.
+    buf_byte(sec, 0x7f);
+    buf_byte(sec, 0x01);
+    buf_byte(sec, 0x41);
+    buf_sleb(sec, 0);
     buf_byte(sec, 0x0b);
     buf_section(out, 6, sec);
 
