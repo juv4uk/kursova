@@ -4,6 +4,7 @@
 #pragma once
 
 #include <optional>
+#include <unordered_map>
 #include <vector>
 
 #include "ast.hpp"
@@ -33,7 +34,8 @@ private:
     [[noreturn]] void error_at(SrcLoc loc, const std::string& msg) const;
 
     // типи й декларатори
-    bool at_type() const;
+    bool at_type() const { return is_type_start(0); }
+    bool is_type_start(std::size_t ahead) const;  // int, bool, void, const, struct або ім'я структури
     const Type* parse_base_type();
     const Type* parse_pointer_suffix(const Type* t);
     const Type* parse_type_id();                          // базовий тип + '*' (без імені, без '&')
@@ -43,8 +45,16 @@ private:
     const Type* apply_dims(const Type* elem, const std::vector<std::uint32_t>& dims, std::size_t from, SrcLoc loc);
     // Тип змінної-масиву разом з ініціалізатором {...} (або без нього).
     const Type* parse_array_var(const Type* elem, const Token& name, std::vector<InitItem>& items, bool global);
-    std::uint32_t parse_init_list(const Type* elem, std::uint32_t count, std::uint32_t base,
-                                  std::vector<InitItem>& items, bool global, bool braced);
+    // Список {...} для масиву чи структури agg (масив з count == 0 — розмір рахуємо).
+    std::uint32_t parse_init_list(const Type* agg, std::uint32_t base, std::vector<InitItem>& items, bool global,
+                                  bool braced);
+    // Структура після імені змінної: = {...}, {...} або = інша_структура (copy_src).
+    void parse_struct_init(const Type* t, const Token& name, std::vector<InitItem>& items, bool global, Expr** copy_src);
+    void parse_struct();  // struct S { ... }; або struct S;
+    StructInfo* struct_named(std::string_view name);  // знайти або створити неповну
+    void require_complete(const Type* t, SrcLoc loc) const;
+    void check_not_struct_name(std::string_view name, SrcLoc loc) const;
+    Expr* make_member(Expr* e, const Token& op);
 
     // верхній рівень
     void parse_top_level(std::vector<FuncDecl*>& funcs);
@@ -111,6 +121,7 @@ private:
     FuncDecl* current_func_ = nullptr;
     std::vector<LocalVar*> current_locals_;
     std::vector<LocalVar*> globals_;
+    std::unordered_map<std::string_view, StructInfo*> structs_;
     int loop_depth_ = 0;
 };
 

@@ -97,6 +97,14 @@ void __kcc_zero(int* p, int bytes) {
     for (int i = 0; i < bytes % 4; ++i) b[i] = false;
 }
 
+void __kcc_copy(int* dst, int* src, int bytes) {
+    int words = bytes / 4;
+    for (int i = 0; i < words; ++i) dst[i] = src[i];
+    bool* d = reinterpret_cast<bool*>(dst + words);
+    bool* s = reinterpret_cast<bool*>(src + words);
+    for (int i = 0; i < bytes % 4; ++i) d[i] = s[i];
+}
+
 int __kcc_heap_live_blocks() { return __kcc_live_blocks; }
 int __kcc_heap_live_bytes() { return __kcc_live_bytes; }
 int __kcc_heap_total_allocs() { return __kcc_total_allocs; }

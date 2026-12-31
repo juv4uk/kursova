@@ -30,6 +30,9 @@ const char* tok_name(Tok t) {
         case Tok::KwDelete: return "'delete'";
         case Tok::KwSizeof: return "'sizeof'";
         case Tok::KwReinterpretCast: return "'reinterpret_cast'";
+        case Tok::KwStruct: return "'struct'";
+        case Tok::Dot: return "'.'";
+        case Tok::Arrow: return "'->'";
         case Tok::LBracket: return "'['";
         case Tok::RBracket: return "']'";
         case Tok::Amp: return "'&'";
@@ -155,7 +158,7 @@ Token Lexer::next() {
             {"return", Tok::KwReturn}, {"break", Tok::KwBreak},   {"continue", Tok::KwContinue},
             {"extern", Tok::KwExtern},   {"const", Tok::KwConst},   {"nullptr", Tok::KwNullptr},
             {"new", Tok::KwNew},         {"delete", Tok::KwDelete}, {"sizeof", Tok::KwSizeof},
-            {"reinterpret_cast", Tok::KwReinterpretCast},
+            {"reinterpret_cast", Tok::KwReinterpretCast}, {"struct", Tok::KwStruct},
         };
         auto it = keywords.find(word);
         if (it != keywords.end()) {
@@ -236,8 +239,11 @@ Token Lexer::next() {
         case ',': t.kind = Tok::Comma; break;
         case '?': t.kind = Tok::Question; break;
         case ':': t.kind = Tok::Colon; break;
+        case '.': t.kind = Tok::Dot; break;
         case '+': t.kind = match('+') ? Tok::PlusPlus : match('=') ? Tok::PlusAssign : Tok::Plus; break;
-        case '-': t.kind = match('-') ? Tok::MinusMinus : match('=') ? Tok::MinusAssign : Tok::Minus; break;
+        case '-':
+            t.kind = match('-') ? Tok::MinusMinus : match('=') ? Tok::MinusAssign : match('>') ? Tok::Arrow : Tok::Minus;
+            break;
         case '*': t.kind = match('=') ? Tok::StarAssign : Tok::Star; break;
         case '/': t.kind = match('=') ? Tok::SlashAssign : Tok::Slash; break;
         case '%': t.kind = match('=') ? Tok::PercentAssign : Tok::Percent; break;

@@ -56,6 +56,8 @@ enum class ExprKind {
     Materialize,  // тимчасовий об'єкт для const T& з rvalue
     New,          // new T, new T(v), new T(), new T[n]
     Builtin,      // __builtin_*
+    FieldAddr,    // адреса поля: адреса структури + стале зміщення
+    StructCopy,   // a = b для структур: копія байтів, значення немає (void)
 };
 
 struct Expr {
@@ -137,6 +139,16 @@ struct NewExpr : Expr {
     bool zero;    // new T() і new T[n]()
     FuncDecl* allocator;
     FuncDecl* zero_fill;
+};
+struct FieldAddr : Expr {  // тип — вказівник на поле
+    Expr* base;               // вказівник на структуру
+    std::uint32_t offset;
+    bool check_null;          // p->x перевіряє p на nullptr, s.x — ні
+};
+struct StructCopy : Expr {
+    Expr* target;  // lvalue структури
+    Expr* source;  // lvalue того самого типу
+    FuncDecl* copier;
 };
 enum class BuiltinKind { MemorySize, MemoryGrow, HeapBase };
 struct Builtin : Expr {

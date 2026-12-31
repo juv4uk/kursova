@@ -293,6 +293,14 @@ public:
             }
             case ExprKind::Cast: expr(static_cast<const Cast*>(e)->operand); break;
             case ExprKind::Materialize: expr(static_cast<const Materialize*>(e)->value); break;
+            case ExprKind::FieldAddr: expr(static_cast<const FieldAddr*>(e)->base); break;
+            case ExprKind::StructCopy: {
+                auto* c = static_cast<const StructCopy*>(e);
+                expr(c->target);
+                expr(c->source);
+                add(c->copier);
+                break;
+            }
             case ExprKind::New: {
                 auto* n = static_cast<const NewExpr*>(e);
                 expr(n->count);
@@ -668,6 +676,24 @@ private:
                 break;
             }
             case ExprKind::New: gen_new(static_cast<const NewExpr*>(e)); break;
+            case ExprKind::FieldAddr: {
+                auto* f = static_cast<const FieldAddr*>(e);
+                gen(f->base);
+                if (f->check_null) null_check();
+                if (f->offset) {
+                    const_i32(static_cast<std::int32_t>(f->offset));
+                    op(OP_I32_ADD);
+                }
+                break;
+            }
+            case ExprKind::StructCopy: {
+                auto* c = static_cast<const StructCopy*>(e);
+                gen_addr(c->target);
+                gen_addr(c->source);
+                const_i32(static_cast<std::int32_t>(size_of(c->target->type)));
+                call(c->copier);
+                break;
+            }
             case ExprKind::Builtin: {
                 auto* b = static_cast<const Builtin*>(e);
                 switch (b->which) {
@@ -791,7 +817,14 @@ private:
         const_i32(static_cast<std::int32_t>(elem_size));
         const_i32(1);  // вид: new
         call(n->allocator);
-        if (n->init || n->zero) {
+        if (n->zero_fill) {  // new S(): структура в нулях
+            std::uint32_t tp = acquire_temp();
+            local_op(OP_LOCAL_TEE, tp);
+            const_i32(static_cast<std::int32_t>(elem_size));
+            call(n->zero_fill);
+            local_op(OP_LOCAL_GET, tp);
+            release_temp(tp);
+        } else if (n->init || n->zero) {
             std::uint32_t tp = acquire_temp();
             local_op(OP_LOCAL_TEE, tp);
             if (n->init) gen_as(n->init, n->elem);
@@ -848,8 +881,9 @@ private:
             case StmtKind::VarDecl: {
                 auto* d = static_cast<const VarDecl*>(s);
                 const Storage& st = where(d->var);
-                if (is_array(d->var->type)) {
-                    // Масив: спершу нулі (якщо задано не всі елементи), потім явні значення.
+                if (is_aggregate(d->var->type)) {
+                    // Масив чи структура: спершу нулі (якщо задано не все), потім явні
+                    // значення або копія іншої структури.
                     if (d->zero_fill) {
                         var_address(d->var);
                         const_i32(static_cast<std::int32_t>(size_of(d->var->type)));
@@ -860,6 +894,7 @@ private:
                         gen_as(item.value, item.type);
                         store(item.type, st.index + item.offset);
                     }
+                    if (d->init) gen(d->init);  // StructCopy, значення не лишає
                     break;
                 }
                 const Type* vt = is_ref(d->var->type) ? d->var->type : d->var->type;
@@ -963,7 +998,7 @@ MemoryLayout lay_out_memory(const Program& program) {
     };
     for (const LocalVar* g : program.globals) {
         std::uint32_t at = m.global_addr[g] - kGlobalsStart;
-        if (is_array(g->type)) {
+        if (is_aggregate(g->type)) {
             for (const InitItem& item : g->global_items) put(at + item.offset, size_of(item.type), item.const_value);
         } else {
             put(at, storage_size(g->type), g->const_init);

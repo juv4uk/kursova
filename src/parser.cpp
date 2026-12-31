@@ -74,7 +74,92 @@ FuncDecl* Parser::runtime_func(const char* name, SrcLoc loc) {
 
 // ---------------------------------------------------------------- типи
 
-bool Parser::at_type() const { return is_type_keyword(peek().kind); }
+bool Parser::is_type_start(std::size_t ahead) const {
+    const Token& t = peek(ahead);
+    if (is_type_keyword(t.kind) || t.kind == Tok::KwStruct) return true;
+    return t.kind == Tok::Ident && structs_.count(t.text) != 0;
+}
+
+// Скільки скалярних значень у типі: для int[2][3] — 6, для struct {int a; bool b[2];} — 3.
+static std::uint32_t scalar_count(const Type* t) {
+    if (is_array(t)) return t->count * scalar_count(t->pointee);
+    if (is_struct(t)) {
+        std::uint32_t n = 0;
+        for (const Field& f : t->record->fields) n += scalar_count(f.type);
+        return n;
+    }
+    return 1;
+}
+
+StructInfo* Parser::struct_named(std::string_view name) {
+    auto it = structs_.find(name);
+    if (it != structs_.end()) return it->second;
+    StructInfo* info = arena_.make<StructInfo>();
+    info->name = name;
+    structs_.emplace(name, info);
+    return info;
+}
+
+void Parser::require_complete(const Type* t, SrcLoc loc) const {
+    const Type* b = array_base(t);
+    if (is_struct(b) && !b->record->complete)
+        error_at(loc, "структуру " + quoted(b->record->name) + " ще не визначено: на неї можна лише вказувати");
+}
+
+void Parser::check_not_struct_name(std::string_view name, SrcLoc loc) const {
+    if (structs_.count(name)) error_at(loc, quoted(name) + " вже оголошено як структуру");
+}
+
+// struct S { int a; S* next; bool flags[4]; };
+// Поля кладуться по черзі з вирівнюванням; розмір структури кратний її вирівнюванню.
+void Parser::parse_struct() {
+    SrcLoc loc = advance().loc;  // struct
+    const Token& name = expect(Tok::Ident, "після struct");
+    if (Symbol* s = syms_.lookup(name.text); s)
+        error_at(name.loc, quoted(name.text) + " вже оголошено як " + (s->kind == SymKind::Func ? "функцію" : "змінну"));
+    StructInfo* info = struct_named(name.text);
+    if (match(Tok::Semi)) return;  // лише оголошення
+    if (info->complete) error_at(name.loc, "структуру " + quoted(name.text) + " вже визначено");
+    expect(Tok::LBrace, "після імені структури");
+    std::vector<Field> fields;
+    std::uint32_t offset = 0, align = 1;
+    while (!check(Tok::RBrace)) {
+        if (check(Tok::End)) error_at(loc, "незакрита структура '{'");
+        if (!at_type()) error_at(peek().loc, std::string("очікувалось поле структури, а маємо ") + tok_name(peek().kind));
+        const Type* base = parse_base_type();
+        do {
+            const Type* ft = parse_declarator_type(base);
+            const Token& fname = expect(Tok::Ident, "(ім'я поля)");
+            if (check(Tok::LBracket)) {
+                std::vector<std::uint32_t> dims;
+                if (parse_array_dims(dims)) error_at(fname.loc, "у поля-масиву розмір має бути заданий");
+                if (is_ref(ft) || is_void(ft)) error_at(fname.loc, "масиву з елементами " + tq(ft) + " не буває");
+                ft = apply_dims(ft, dims, 0, fname.loc);
+            }
+            if (is_void(ft)) error_at(fname.loc, "поле не може мати тип void");
+            if (is_ref(ft)) error_at(fname.loc, "поля-посилання не підтримуються: бери вказівник");
+            if (array_base(ft)->is_const) error_at(fname.loc, "const-поля не підтримуються");
+            if (array_base(ft)->record == info) error_at(fname.loc, "структура не може містити саму себе: бери вказівник " + quoted(std::string(name.text) + "*"));
+            require_complete(ft, fname.loc);
+            if (check(Tok::Assign) || check(Tok::LBrace)) error_at(peek().loc, "початкові значення полів не підтримуються");
+            for (const Field& f : fields)
+                if (f.name == fname.text) error_at(fname.loc, "поле " + quoted(fname.text) + " повторюється");
+            std::uint32_t a = align_of(ft);
+            offset = (offset + a - 1) / a * a;
+            fields.push_back(Field{fname.text, ft, offset});
+            if (static_cast<std::uint64_t>(offset) + size_of(ft) > kMaxArrayBytes) error_at(fname.loc, "структура завелика (понад 16 МіБ)");
+            offset += size_of(ft);
+            if (a > align) align = a;
+        } while (match(Tok::Comma));
+        expect(Tok::Semi, "після поля");
+    }
+    advance();  // '}'
+    expect(Tok::Semi, "після визначення структури");
+    info->fields = arena_.copy_array(fields);
+    info->align = align;
+    info->size = offset == 0 ? 1 : (offset + align - 1) / align * align;  // порожня структура займає 1 байт, як у C++
+    info->complete = true;
+}
 
 const Type* Parser::parse_base_type() {
     bool c = match(Tok::KwConst);
@@ -84,6 +169,18 @@ const Type* Parser::parse_base_type() {
         case Tok::KwInt: base = &kInt; break;
         case Tok::KwBool: base = &kBool; break;
         case Tok::KwVoid: base = &kVoid; break;
+        case Tok::KwStruct: {  // struct S: якщо S ще не бачили, це оголошення неповної структури
+            const Token& n = expect(Tok::Ident, "після struct");
+            if (syms_.lookup(n.text)) error_at(n.loc, quoted(n.text) + " — не структура");
+            base = types_.struct_type(struct_named(n.text));
+            break;
+        }
+        case Tok::Ident:
+            if (structs_.count(t.text)) {
+                base = types_.struct_type(structs_.at(t.text));
+                break;
+            }
+            [[fallthrough]];
         default: error_at(t.loc, std::string("очікувався тип, а маємо ") + tok_name(t.kind));
     }
     if (match(Tok::KwConst)) c = true;  // int const
@@ -160,7 +257,8 @@ const Type* Parser::parse_array_var(const Type* elem, const Token& name, std::ve
     if (match(Tok::LBrace)) {
         has_init = true;
         const Type* row = apply_dims(elem, dims, 1, name.loc);
-        n = parse_init_list(row, unsized ? 0 : dims[0], 0, items, global, /*braced=*/true);
+        require_complete(row, name.loc);
+        n = parse_init_list(types_.array_of(row, unsized ? 0 : dims[0]), 0, items, global, /*braced=*/true);
     }
     if (unsized) {
         if (!has_init) error_at(name.loc, "розмір масиву " + quoted(name.text) + " не задано: напиши [N] або дай список {...}");
@@ -168,19 +266,52 @@ const Type* Parser::parse_array_var(const Type* elem, const Token& name, std::ve
         dims[0] = n;
     }
     if (elem->is_const && !has_init) error_at(name.loc, "const-масив " + quoted(name.text) + " має бути ініціалізований");
-    return apply_dims(elem, dims, 0, name.loc);
+    const Type* t = apply_dims(elem, dims, 0, name.loc);
+    require_complete(t, name.loc);
+    return t;
 }
 
-// Список {...} для count елементів типу elem (count == 0 — розмір рахуємо).
-// Вкладені масиви можна писати з дужками {{1, 2}, {3, 4}} або без них {1, 2, 3, 4},
-// як у C++. braced: ми вже з'їли '{' і маємо дійти до '}'.
-std::uint32_t Parser::parse_init_list(const Type* elem, std::uint32_t count, std::uint32_t base,
-                                      std::vector<InitItem>& items, bool global, bool braced) {
-    auto add = [&](std::uint32_t offset) {
+void Parser::parse_struct_init(const Type* t, const Token& name, std::vector<InitItem>& items, bool global,
+                               Expr** copy_src) {
+    require_complete(t, name.loc);
+    bool has_init = false;
+    if (match(Tok::Assign) && !check(Tok::LBrace)) {
+        Expr* src = parse_assign();
+        if (global) error_at(src->loc, "глобальна структура ініціалізується лише списком сталих {...}");
+        if (types_.unqualified(src->type) != types_.unqualified(t) || !is_lvalue(src))
+            error_at(src->loc, "структуру " + tq(t) + " ініціалізують списком {...} або іншою змінною того самого типу, а маємо " +
+                                   tq(src->type));
+        *copy_src = src;
+        return;
+    }
+    if (match(Tok::LBrace)) {
+        has_init = true;
+        parse_init_list(t, 0, items, global, /*braced=*/true);
+    }
+    if (t->is_const && !has_init) error_at(name.loc, "const-структура " + quoted(name.text) + " має бути ініціалізована");
+}
+
+// Елементи масиву чи поля структури по черзі. Вкладені масиви й структури можна
+// писати з дужками {{1, 2}, {3, 4}} або без них {1, 2, 3, 4}, як у C++.
+// braced: ми вже з'їли '{' і маємо дійти до '}'. Повертає, скільки членів задано.
+std::uint32_t Parser::parse_init_list(const Type* agg, std::uint32_t base, std::vector<InitItem>& items, bool global,
+                                      bool braced) {
+    const bool unlimited = is_array(agg) && agg->count == 0;
+    const std::uint32_t count = is_array(agg) ? agg->count : static_cast<std::uint32_t>(agg->record->fields.size());
+    auto member = [&](std::uint32_t i, std::uint32_t& offset) -> const Type* {
+        if (is_array(agg)) {
+            offset = base + i * size_of(agg->pointee);
+            return agg->pointee;
+        }
+        const Field& f = agg->record->fields[i];
+        offset = base + f.offset;
+        return types_.with_const(f.type, agg->is_const || array_base(f.type)->is_const);
+    };
+    auto add = [&](const Type* elem, std::uint32_t offset) {
         Expr* v = parse_assign();
         require_value(v);
         const Type* et = types_.unqualified(elem);
-        v = convert(v, et, "в ініціалізаторі масиву");
+        v = convert(v, et, is_array(agg) ? "в ініціалізаторі масиву" : "в ініціалізаторі структури");
         InitItem item{offset, et, v, 0};
         if (global) {
             auto c = eval_const(v);
@@ -192,20 +323,23 @@ std::uint32_t Parser::parse_init_list(const Type* elem, std::uint32_t count, std
     std::uint32_t i = 0;
     for (;;) {
         if (check(Tok::RBrace)) break;
-        if (count && i >= count)
-            error_at(peek().loc, "забагато ініціалізаторів: у масиві " + std::to_string(count) + " елемент(и)");
-        std::uint32_t offset = base + i * size_of(elem);
-        if (is_array(elem)) {
+        if (!unlimited && i >= count)
+            error_at(peek().loc, is_array(agg) ? "забагато ініціалізаторів: у масиві " + std::to_string(count) + " елемент(и)"
+                                               : "забагато ініціалізаторів: у структурі " + tq(agg) + " " +
+                                                     std::to_string(count) + " пол(я)");
+        std::uint32_t offset = 0;
+        const Type* elem = member(i, offset);
+        if (is_aggregate(elem)) {
             bool inner = match(Tok::LBrace);
-            parse_init_list(elem->pointee, elem->count, offset, items, global, inner);
+            parse_init_list(elem, offset, items, global, inner);
         } else if (match(Tok::LBrace)) {  // {5} або {} для одного елемента
-            if (!check(Tok::RBrace)) add(offset);
+            if (!check(Tok::RBrace)) add(elem, offset);
             expect(Tok::RBrace, "після значення елемента");
         } else {
-            add(offset);
+            add(elem, offset);
         }
         ++i;
-        if (!braced && i == count) break;  // вкладений масив без дужок заповнено; кома — зовнішньому
+        if (!braced && !unlimited && i == count) break;  // вкладений член без дужок заповнено; кома — зовнішньому
         if (!match(Tok::Comma)) break;
     }
     if (braced) expect(Tok::RBrace, "в кінці списку ініціалізації");
@@ -245,10 +379,16 @@ void Parser::parse_top_level(std::vector<FuncDecl*>& funcs) {
         extern_c = true;
     }
     SrcLoc loc = peek().loc;
+    if (!extern_c && check(Tok::KwStruct) && peek(1).kind == Tok::Ident &&
+        (peek(2).kind == Tok::LBrace || peek(2).kind == Tok::Semi)) {
+        parse_struct();
+        return;
+    }
     if (!at_type()) error_at(loc, std::string("очікувалось оголошення, а маємо ") + tok_name(peek().kind));
     const Type* base = parse_base_type();
     const Type* t = parse_declarator_type(base);
     const Token& name = expect(Tok::Ident, "(ім'я)");
+    check_not_struct_name(name.text, name.loc);
     if (check(Tok::LParen)) {
         parse_function(t, name, extern_c, funcs);
     } else {
@@ -259,6 +399,8 @@ void Parser::parse_top_level(std::vector<FuncDecl*>& funcs) {
 
 void Parser::parse_function(const Type* ret, const Token& name, bool extern_c, std::vector<FuncDecl*>& funcs) {
     if (is_ref(ret)) error_at(name.loc, "повернення посилання ще не підтримується");
+    if (is_struct(ret))
+        error_at(name.loc, "функція не може повертати структуру: поверни її через параметр-посилання або вказівник");
     ret = types_.unqualified(ret);
     expect(Tok::LParen, "після імені функції");
 
@@ -277,12 +419,16 @@ void Parser::parse_function(const Type* ret, const Token& name, bool extern_c, s
             if (is_void(pt)) error_at(ploc, "параметр не може мати тип void");
             std::string_view pname;
             if (check(Tok::Ident)) pname = advance().text;
+            check_not_struct_name(pname, ploc);
             if (check(Tok::LBracket)) {  // int a[] і int a[N] у параметрі — це int*, як у C++
                 std::vector<std::uint32_t> dims;
                 parse_array_dims(dims);
                 if (is_ref(pt)) error_at(ploc, "масиву посилань не буває");
                 pt = types_.pointer_to(apply_dims(pt, dims, 1, ploc));
             }
+            if (is_struct(pt))
+                error_at(ploc, "структуру " + tq(pt) + " передавай за посиланням (const " + type_name(types_.unqualified(pt)) +
+                                   "&) або вказівником");
             params.push_back(ParamInfo{pt, pname, ploc});
         } while (match(Tok::Comma));
     }
@@ -401,9 +547,15 @@ void Parser::parse_globals(const Type* base, const Type* first_type, const Token
         v->loc = name->loc;
         v->is_global = true;
         v->addressed = true;
+        check_not_struct_name(name->text, name->loc);
         if (check(Tok::LBracket)) {
             std::vector<InitItem> items;
             v->type = parse_array_var(t, *name, items, /*global=*/true);
+            v->global_items = arena_.copy_array(items);
+        } else if (is_struct(t)) {
+            std::vector<InitItem> items;
+            Expr* unused = nullptr;
+            parse_struct_init(t, *name, items, /*global=*/true, &unused);
             v->global_items = arena_.copy_array(items);
         } else if (is_void(t)) {
             error_at(name->loc, "змінна не може мати тип void");
@@ -462,7 +614,8 @@ Stmt* Parser::parse_stmt() {
         case Tok::KwInt:
         case Tok::KwBool:
         case Tok::KwVoid:
-        case Tok::KwConst: return parse_var_decl();
+        case Tok::KwConst:
+        case Tok::KwStruct: return parse_var_decl();
         case Tok::KwIf: return parse_if();
         case Tok::KwWhile: return parse_while();
         case Tok::KwFor: return parse_for();
@@ -486,6 +639,7 @@ Stmt* Parser::parse_stmt() {
             return empty;
         }
         default: {
+            if (at_type()) return parse_var_decl();  // S x; — ім'я структури
             ExprStmt* s = node<ExprStmt>();
             s->kind = StmtKind::ExprStmt;
             s->loc = loc;
@@ -508,17 +662,30 @@ Stmt* Parser::parse_var_decl() {
         d->kind = StmtKind::VarDecl;
         d->loc = name.loc;
         d->init = nullptr;
-        if (check(Tok::LBracket)) {
-            // Масив живе в кадрі на тіньовому стеку. Неявні елементи — нулі.
+        check_not_struct_name(name.text, name.loc);
+        if (check(Tok::LBracket) || is_struct(type)) {
+            // Масив чи структура живе в кадрі на тіньовому стеку. Неявні елементи — нулі.
             std::vector<InitItem> items;
-            type = parse_array_var(type, name, items, /*global=*/false);
+            Expr* copy_src = nullptr;
+            if (check(Tok::LBracket)) type = parse_array_var(type, name, items, /*global=*/false);
+            else parse_struct_init(type, name, items, /*global=*/false, &copy_src);
             if (size_of(type) > kShadowStackSize)
-                error_at(name.loc, "масив " + quoted(name.text) + " (" + std::to_string(size_of(type)) +
-                                       " Б) не влазить у стек на 64 КіБ: зроби його глобальним або виділи через new[]");
+                error_at(name.loc, quoted(name.text) + " (" + std::to_string(size_of(type)) +
+                                       " Б) не влазить у стек на 64 КіБ: зроби змінну глобальною або виділи через new");
             d->items = arena_.copy_array(items);
-            if (items.size() < size_of(type) / size_of(array_base(type))) d->zero_fill = runtime_func("__kcc_zero", name.loc);
+            if (!copy_src && items.size() < scalar_count(type)) d->zero_fill = runtime_func("__kcc_zero", name.loc);
             d->var = new_local(name.text, type, name.loc);
             d->var->addressed = true;
+            if (copy_src) {
+                StructCopy* c = node<StructCopy>();
+                c->kind = ExprKind::StructCopy;
+                c->type = &kVoid;
+                c->loc = copy_src->loc;
+                c->target = make_var_ref(d->var, name.loc);
+                c->source = copy_src;
+                c->copier = runtime_func("__kcc_copy", name.loc);
+                d->init = c;
+            }
             if (!syms_.declare_var(name.text, d->var))
                 error_at(name.loc, quoted(name.text) + " вже оголошено в цій області");
             decls.push_back(d);
@@ -681,7 +848,7 @@ void Parser::require_value(const Expr* e) const {
 
 void Parser::require_scalar(const Expr* e, const char* where) const {
     require_value(e);
-    (void)where;
+    if (is_struct(e->type)) error_at(e->loc, "структура " + tq(e->type) + " не годиться " + where);
 }
 
 Expr* Parser::make_cast(Expr* e, const Type* to) {
@@ -746,6 +913,7 @@ Expr* Parser::make_addr_of(Expr* lvalue, SrcLoc loc) {
     if (lvalue->kind == ExprKind::Deref) {
         auto* d = static_cast<Deref*>(lvalue);
         if (!d->from_reference) return d->pointer;  // &*p == p
+        if (d->pointer->kind == ExprKind::FieldAddr) return d->pointer;  // &s.x — це вже адреса поля
     }
     if (lvalue->kind == ExprKind::Var) static_cast<VarRef*>(lvalue)->var->addressed = true;
     AddrOf* a = node<AddrOf>();
@@ -823,6 +991,8 @@ Expr* Parser::make_binary(Tok op, Expr* l, Expr* r, SrcLoc loc) {
     };
 
     if (op == Tok::AndAnd || op == Tok::OrOr) {
+        require_scalar(l, "в && чи ||");
+        require_scalar(r, "в && чи ||");
         Logical* e = node<Logical>();
         e->kind = ExprKind::Logical;
         e->type = &kBool;
@@ -905,6 +1075,22 @@ Expr* Parser::parse_assign() {
     Expr* value = parse_assign();  // правоасоціативне
     require_value(value);
     const Type* tt = types_.unqualified(lhs->type);
+    if (is_struct(tt)) {
+        // Структура копіюється байтами. Значення в такого присвоєння немає.
+        if (op.kind != Tok::Assign) error_at(op.loc, std::string("для структури є лише =, а не ") + tok_name(op.kind));
+        if (types_.unqualified(value->type) != tt || !is_lvalue(value))
+            error_at(value->loc, "структурі " + tq(tt) + " можна присвоїти лише іншу змінну того самого типу, а маємо " +
+                                     tq(value->type));
+        require_complete(tt, op.loc);
+        StructCopy* c = node<StructCopy>();
+        c->kind = ExprKind::StructCopy;
+        c->type = &kVoid;
+        c->loc = op.loc;
+        c->target = lhs;
+        c->source = value;
+        c->copier = runtime_func("__kcc_copy", op.loc);
+        return c;
+    }
     if (op.kind == Tok::Assign) {
         value = convert(value, tt, "у присвоєнні");
     } else if (is_pointer(tt)) {
@@ -1020,7 +1206,7 @@ Expr* Parser::parse_unary() { return decay(parse_unary_operand()); }
 // sizeof(T), sizeof(T[N]), sizeof(x), sizeof x. Вираз не обчислюється, береться лише тип.
 Expr* Parser::parse_sizeof(SrcLoc loc) {
     const Type* ty = nullptr;
-    if (check(Tok::LParen) && is_type_keyword(peek(1).kind)) {
+    if (check(Tok::LParen) && is_type_start(1)) {
         advance();
         ty = parse_declarator_type(parse_base_type());
         if (check(Tok::LBracket)) {
@@ -1035,6 +1221,7 @@ Expr* Parser::parse_sizeof(SrcLoc loc) {
     }
     if (is_ref(ty)) ty = ty->pointee;
     if (is_void(ty)) error_at(loc, "sizeof(void) не буває");
+    require_complete(ty, loc);
     IntLit* e = node<IntLit>();
     e->kind = ExprKind::IntLit;
     e->type = &kInt;
@@ -1053,6 +1240,7 @@ Expr* Parser::parse_unary_operand() {
             Expr* operand = parse_unary();
             require_value(operand);
             const Type* ot = types_.unqualified(operand->type);
+            if (t.kind == Tok::Not) require_scalar(operand, "в !");
             if (t.kind != Tok::Not && !is_arith(ot))
                 error_at(t.loc, std::string("унарний ") + tok_name(t.kind) + " не застосовний до " + tq(operand->type));
             Unary* u = node<Unary>();
@@ -1100,6 +1288,7 @@ Expr* Parser::parse_new(SrcLoc loc) {
     if (!at_type()) error_at(peek().loc, "після new очікувався тип");
     const Type* elem = parse_type_id();
     if (is_void(elem)) error_at(loc, "new void не буває");
+    require_complete(elem, loc);
     NewExpr* n = node<NewExpr>();
     n->kind = ExprKind::New;
     n->loc = loc;
@@ -1119,13 +1308,14 @@ Expr* Parser::parse_new(SrcLoc loc) {
         if (check(Tok::RParen)) {
             n->zero = true;
         } else {
+            if (is_struct(elem)) error_at(loc, "new S(v) для структури не підтримується: new S() дає нулі");
             n->init = convert(parse_assign(), types_.unqualified(elem), "у new");
         }
         expect(Tok::RParen, "після ініціалізатора new");
     }
     if (elem->is_const && !n->init && !n->zero) error_at(loc, "new const-об'єкта потребує ініціалізатора");
     n->allocator = runtime_func("__kcc_new", loc);
-    n->zero_fill = n->zero && n->count ? runtime_func("__kcc_zero", loc) : nullptr;
+    n->zero_fill = n->zero && (n->count || is_struct(elem)) ? runtime_func("__kcc_zero", loc) : nullptr;
     return n;
 }
 
@@ -1141,6 +1331,9 @@ Expr* Parser::parse_postfix() {
             if (!is_pointer(e->type)) error_at(loc, "індексувати можна лише масив або вказівник, а маємо " + tq(e->type));
             if (!is_arith(index->type)) error_at(loc, "індекс має бути цілим, а маємо " + tq(index->type));
             e = make_deref(make_binary(Tok::Plus, e, index, loc), loc);  // p[i] == *(p + i)
+        } else if (check(Tok::Dot) || check(Tok::Arrow)) {
+            const Token& op = advance();
+            e = make_member(e, op);
         } else if (check(Tok::PlusPlus) || check(Tok::MinusMinus)) {
             const Token& t = advance();
             require_modifiable(e, tok_name(t.kind));
@@ -1158,6 +1351,43 @@ Expr* Parser::parse_postfix() {
             return e;
         }
     }
+}
+
+// s.x і p->x: адреса поля = адреса структури + зміщення; результат — lvalue поля.
+Expr* Parser::make_member(Expr* e, const Token& op) {
+    const Token& fname = expect(Tok::Ident, "(ім'я поля)");
+    Expr* base = nullptr;
+    bool check_null = true;
+    if (op.kind == Tok::Dot) {
+        if (!is_struct(e->type)) {
+            if (is_pointer(decay(e)->type) && is_struct(decay(e)->type->pointee))
+                error_at(op.loc, "це вказівник на структуру: пиши ->, а не .");
+            error_at(op.loc, "'.' потребує структури, а маємо " + tq(e->type));
+        }
+        // (*p).x має перевірити p на nullptr, як і p->x; s.x чи r.x — ні.
+        check_null = e->kind == ExprKind::Deref && !static_cast<Deref*>(e)->from_reference;
+        base = make_addr_of(e, op.loc);
+    } else {
+        e = decay(e);
+        if (!is_pointer(e->type) || !is_struct(e->type->pointee))
+            error_at(op.loc, "'->' потребує вказівника на структуру, а маємо " + tq(e->type));
+        base = e;
+    }
+    const Type* st = base->type->pointee;
+    require_complete(st, op.loc);
+    const Field* field = nullptr;
+    for (const Field& f : st->record->fields)
+        if (f.name == fname.text) field = &f;
+    if (!field) error_at(fname.loc, "у структурі " + quoted(st->record->name) + " немає поля " + quoted(fname.text));
+    const Type* ft = st->is_const ? types_.with_const(field->type, true) : field->type;
+    FieldAddr* fa = node<FieldAddr>();
+    fa->kind = ExprKind::FieldAddr;
+    fa->type = types_.pointer_to(ft);
+    fa->loc = op.loc;
+    fa->base = base;
+    fa->offset = field->offset;
+    fa->check_null = check_null;
+    return make_deref(fa, fname.loc, /*from_reference=*/true);
 }
 
 Expr* Parser::parse_builtin(const Token& name) {
