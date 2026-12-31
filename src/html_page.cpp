@@ -86,6 +86,7 @@ const char* kPageHead = R"HTML(<!DOCTYPE html>
 <main>
   <h1>kcc — підмножина C++ → WebAssembly</h1>
   <div class="sub">Курсова з ООП, тема 29: дерево розбору в Arena, символи в Pool&lt;T&gt;.</div>
+  <div class="sub" id="build" hidden></div>
   <div class="card">
     <h2 id="src-title">Програма</h2>
     <div class="row" id="examples-row" hidden><select id="examples"></select></div>
@@ -325,6 +326,7 @@ async function go() {
 }
 
 function init() {
+  if (DATA.build) { $("build").textContent = DATA.build; $("build").hidden = false; }
   if (DATA.compiler) {
     $("src-title").textContent = "Програма (можна редагувати)";
     $("go").textContent = "Компілювати й запустити";
@@ -372,8 +374,9 @@ std::string make_program_page(std::string_view name, std::string_view source,
 }
 
 std::string make_compiler_page(const std::vector<std::uint8_t>& compiler_wasm,
-                                 const std::vector<Example>& examples) {
-    std::string data = "{\"compiler\":\"" + base64(compiler_wasm) + "\",\"examples\":[";
+                                 const std::vector<Example>& examples, std::string_view build_info) {
+    std::string data = "{\"compiler\":\"" + base64(compiler_wasm) + "\",\"build\":" + json_str(build_info) +
+                       ",\"examples\":[";
     for (std::size_t i = 0; i < examples.size(); ++i) {
         if (i) data += ',';
         data += "{\"name\":" + json_str(examples[i].name) + ",\"source\":" + json_str(examples[i].source) +

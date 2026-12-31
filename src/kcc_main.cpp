@@ -50,17 +50,18 @@ std::string replace_ext(const std::string& path, const std::string& ext) {
 int usage() {
     std::cerr << "використання:\n"
                  "  kcc <файл.cpp> [-o вихід] [-S | --html] [--stats]\n"
-                 "  kcc --browser-page <out.html> --compiler-wasm <kcc.wasm> [приклад.cpp ...]\n";
+                 "  kcc --browser-page <out.html> --compiler-wasm <kcc.wasm> [--build-info <текст>] [приклад.cpp ...]\n";
     return 2;
 }
 
 int browser_page(int argc, char** argv) {
-    std::string out_path, compiler_path;
+    std::string out_path, compiler_path, build_info;
     std::vector<std::string> examples;
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         if (a == "--browser-page" && i + 1 < argc) out_path = argv[++i];
         else if (a == "--compiler-wasm" && i + 1 < argc) compiler_path = argv[++i];
+        else if (a == "--build-info" && i + 1 < argc) build_info = argv[++i];  // час збірки й коміт (з CI)
         else examples.push_back(a);
     }
     if (out_path.empty() || compiler_path.empty()) return usage();
@@ -81,7 +82,7 @@ int browser_page(int argc, char** argv) {
         read_file(replace_ext(p, ".in"), in);  // необов'язковий ввід для getchar
         ex.push_back({stem_of(p), src, in});
     }
-    std::string page = kcc::make_compiler_page(compiler, ex);
+    std::string page = kcc::make_compiler_page(compiler, ex, build_info);
     if (!write_file(out_path, page.data(), page.size())) {
         std::cerr << "kcc: не можу записати " << out_path << "\n";
         return 1;

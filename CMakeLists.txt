@@ -99,11 +99,19 @@ if(KCC_BROWSER)
               -Wl,--strip-all -o ${KCC_COMPILER_WASM}
       DEPENDS ${KCC_WASM_SOURCES} ${KCC_HEADERS}
       COMMENT "Збираю сам kcc у WebAssembly")
+    # Рядок про збірку на сторінці; CI передає час збірки (UTC) і коміт.
+    set(KCC_BUILD_INFO "" CACHE STRING "Час збірки й коміт, які показує kcc.html")
+    set(KCC_BUILD_INFO_ARGS)
+    if(KCC_BUILD_INFO)
+      set(KCC_BUILD_INFO_ARGS --build-info "${KCC_BUILD_INFO}")
+    endif()
     set(KCC_BROWSER_HTML ${CMAKE_BINARY_DIR}/kcc.html)
     add_custom_command(OUTPUT ${KCC_BROWSER_HTML}
-      COMMAND kcc --browser-page ${KCC_BROWSER_HTML} --compiler-wasm ${KCC_COMPILER_WASM} ${KCC_EXAMPLES} ${KCC_MISTAKES}
+      COMMAND kcc --browser-page ${KCC_BROWSER_HTML} --compiler-wasm ${KCC_COMPILER_WASM}
+              ${KCC_BUILD_INFO_ARGS} ${KCC_EXAMPLES} ${KCC_MISTAKES}
       DEPENDS kcc ${KCC_COMPILER_WASM} ${KCC_EXAMPLES} ${KCC_MISTAKES} ${KCC_INPUTS}
-      COMMENT "Компілятор у браузері: kcc.html")
+      COMMENT "Компілятор у браузері: kcc.html"
+      VERBATIM)
     add_custom_target(browser_compiler ALL DEPENDS ${KCC_BROWSER_HTML})
   else()
     message(STATUS "kcc: компілятор у браузері вимкнено — немає clang з wasm32-wasi (wasi-libc, libc++ для wasm32)")

@@ -84,8 +84,27 @@ jobs:
           sudo apt-get install -y --no-install-recommends clang-18 lld-18 \
             wasi-libc libc++-18-dev-wasm32 libc++abi-18-dev-wasm32 libclang-rt-18-dev-wasm32
 
+      # Час збірки (UTC) і коміт: ними названо артефакт, їх показує й сама сторінка.
+      # Формат часу в імені файлу — YYYY-MM-DDTHH-MM-SSZ, як у wsm-desktop
+      # (двокрапки в іменах файлів не скрізь дозволені).
+      - name: Позначка збірки
+        id: stamp
+        run: |
+          set -euo pipefail
+          built_utc="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          stamp="${built_utc:0:10}T${built_utc:11:2}-${built_utc:14:2}-${built_utc:17:2}Z"
+          short_commit="$(printf '%s' "$GITHUB_SHA" | cut -c1-12)"
+          printf 'built_utc=%s\n' "$built_utc" >> "$GITHUB_OUTPUT"
+          printf 'short_commit=%s\n' "$short_commit" >> "$GITHUB_OUTPUT"
+          printf 'file=kcc-%s-%s.html\n' "$stamp" "$short_commit" >> "$GITHUB_OUTPUT"
+
       - name: Configure
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DKCC_BROWSER=ON
+        env:
+          BUILT_UTC: ${{ steps.stamp.outputs.built_utc }}
+          SHORT_COMMIT: ${{ steps.stamp.outputs.short_commit }}
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DKCC_BROWSER=ON \
+            "-DKCC_BUILD_INFO=Збірка $BUILT_UTC, коміт $SHORT_COMMIT"
 
       - name: Build kcc and kcc.html
         run: cmake --build build --parallel --target kcc browser_compiler pages
@@ -96,10 +115,20 @@ jobs:
           test -s build/kcc-compiler.wasm
           ctest --test-dir build -R 'browser|page_' --output-on-failure
 
+      - name: Назвати файл часом збірки
+        env:
+          FILE: ${{ steps.stamp.outputs.file }}
+        run: |
+          set -euo pipefail
+          mkdir -p build/artifact
+          cp build/kcc.html "build/artifact/$FILE"
+
       # Лише одна самодостатня сторінка (kcc у wasm вшито всередину), без zip:
-      # з archive: false артефакт зветься так само, як файл, — kcc.html.
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      # з archive: false артефакт зветься так само, як файл,
+      # наприклад kcc-2026-12-31T10-20-05Z-0123456789ab.html.
+      - name: Завантажити kcc.html артефактом
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          path: build/kcc.html
+          path: build/artifact/${{ steps.stamp.outputs.file }}
           archive: false
           if-no-files-found: error

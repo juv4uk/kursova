@@ -23,7 +23,8 @@ std::string make_program_page(std::string_view name, std::string_view source,
 
 // Сторінка з самим компілятором усередині (kcc, зібраний у wasm32):
 // пишеш програму на телефоні, компілюєш і запускаєш там же.
+// build_info — рядок про збірку (час і коміт), сторінка показує його під заголовком.
 std::string make_compiler_page(const std::vector<std::uint8_t>& compiler_wasm,
-                                 const std::vector<Example>& examples);
+                                 const std::vector<Example>& examples, std::string_view build_info = {});
 
 }  // namespace kcc
