@@ -58,14 +58,14 @@ jobs:
       - name: Build
         run: cmake --build build --config Debug --parallel
 
-      - name: Test
-        run: ctest --test-dir build -C Debug --output-on-failure
-
       - name: Зібрати окремий WebAssembly-файл Stage 1
         run: |
           set -euo pipefail
           cmake --build build --config Debug --target kcc-stage1 --parallel
           test -s build/kcc-stage1.wasm
+
+      - name: Test
+        run: ctest --test-dir build -C Debug --output-on-failure
 
       - name: Run example
         run: |
