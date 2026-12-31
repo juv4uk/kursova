@@ -4,9 +4,9 @@
 // вивід і код виходу 1.
 //
 // За Віртом: один прохід. Парсер одразу пише код wasm, дерева розбору немає.
-// Зараз мова stage 1 — int, bool, void; функції з параметрами, extern "C"
+// Зараз мова stage 1 — int, bool, char, void; функції з параметрами, extern "C"
 // імпорти; змінні в локалях wasm; if/else, while, for, break, continue,
-// return; усі оператори над int, && || ! з коротким обчисленням.
+// return; арифметика над int і char із 8-бітним знаковим звуженням char.
 // Ця сама програма — правильний C++, тож g++ теж її збирає: так перевіряємо,
 // що stage 1 у wasm і в рідній збірці дає ті самі байти.
 extern "C" int getchar();
@@ -318,7 +318,7 @@ void expect_ident(char* out) {
 
 // ------------------------------------------------------------ типи й символи
 
-enum Ty { TY_VOID, TY_INT, TY_BOOL };
+enum Ty { TY_VOID, TY_INT, TY_BOOL, TY_CHAR };
 
 const int MAX_PARAMS = 16;
 
@@ -415,6 +415,7 @@ bool at_type() { return is("int") || is("bool") || is("void"); }
 Ty parse_type() {
     if (accept("int")) return TY_INT;
     if (accept("bool")) return TY_BOOL;
+    if (accept("char")) return TY_CHAR;
     if (accept("void")) return TY_VOID;
     error("очікувався тип");
     return TY_VOID;
@@ -449,7 +450,8 @@ enum Op {
     OP_I32_SUB = 0x6b,
     OP_I32_MUL = 0x6c,
     OP_I32_DIV_S = 0x6d,
-    OP_I32_REM_S = 0x6f
+    OP_I32_REM_S = 0x6f,
+    OP_I32_EXTEND8_S = 0xc0
 };
 
 const int BLOCK_EMPTY = 0x40;
@@ -495,6 +497,7 @@ void to_bool(Ty t) {
 void convert(Ty from, Ty to) {
     if (from == TY_VOID) error("вираз типу void не має значення");
     if (to == TY_BOOL) to_bool(from);
+    else if (to == TY_CHAR) emit(OP_I32_EXTEND8_S);
 }
 
 int arith_op(const char* op) {
@@ -541,13 +544,14 @@ Local* local_named() {
 
 // i++ / i-- (значення — старе) і ++i / --i (значення — нове)
 Ty inc_dec(Local* l, bool increment, bool prefix) {
-    if (l->ty != TY_INT) error("++/-- лише для int");
+    if (l->ty != TY_INT && l->ty != TY_CHAR) error("++/-- лише для int або char");
     emit_local(OP_LOCAL_GET, l->index);
     if (!prefix) emit_local(OP_LOCAL_GET, l->index);
     emit_const(1);
     emit(increment ? OP_I32_ADD : OP_I32_SUB);
+    if (l->ty == TY_CHAR) convert(TY_INT, TY_CHAR);
     emit_local(prefix ? OP_LOCAL_TEE : OP_LOCAL_SET, l->index);
-    return TY_INT;
+    return l->ty;
 }
 
 Ty parse_primary() {
@@ -714,11 +718,15 @@ Ty parse_assign() {
         int op = arith_op(cur.text);
         advance();
         if (!plain) {
-            if (l->ty != TY_INT) error("складене присвоєння лише для int");
+            if (l->ty != TY_INT && l->ty != TY_CHAR)
+                error("складене присвоєння лише для int або char");
             emit_local(OP_LOCAL_GET, l->index);
         }
         convert(parse_assign(), plain ? l->ty : TY_INT);
-        if (!plain) emit(op);
+        if (!plain) {
+            emit(op);
+            if (l->ty == TY_CHAR) convert(TY_INT, TY_CHAR);
+        }
         emit_local(OP_LOCAL_TEE, l->index);
         return l->ty;
     }
