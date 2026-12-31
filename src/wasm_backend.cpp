@@ -69,9 +69,15 @@ enum : std::uint8_t {
     OP_I32_SUB = 0x6b,
     OP_I32_MUL = 0x6c,
     OP_I32_DIV_S = 0x6d,
+    OP_I32_DIV_U = 0x6e,
     OP_I32_REM_S = 0x6f,
+    OP_I32_REM_U = 0x70,
+    OP_I32_AND = 0x71,
+    OP_I32_OR = 0x72,
+    OP_I32_XOR = 0x73,
     OP_I32_SHL = 0x74,
     OP_I32_SHR_S = 0x75,
+    OP_I32_SHR_U = 0x76,
 };
 constexpr std::uint8_t kI32 = 0x7f;
 constexpr std::uint8_t kEmptyBlock = 0x40;
@@ -144,6 +150,12 @@ const char* op_text(std::uint8_t op) {
         case OP_I32_REM_S: return "i32.rem_s";
         case OP_I32_SHL: return "i32.shl";
         case OP_I32_SHR_S: return "i32.shr_s";
+        case OP_I32_SHR_U: return "i32.shr_u";
+        case OP_I32_DIV_U: return "i32.div_u";
+        case OP_I32_REM_U: return "i32.rem_u";
+        case OP_I32_AND: return "i32.and";
+        case OP_I32_OR: return "i32.or";
+        case OP_I32_XOR: return "i32.xor";
         case OP_I32_EQZ: return "i32.eqz";
         case OP_DROP: return "drop";
         case OP_RETURN: return "return";
@@ -157,8 +169,13 @@ std::uint8_t arith_op(Tok t, bool unsigned_cmp) {
         case Tok::Plus: case Tok::PlusAssign: return OP_I32_ADD;
         case Tok::Minus: case Tok::MinusAssign: return OP_I32_SUB;
         case Tok::Star: case Tok::StarAssign: return OP_I32_MUL;
-        case Tok::Slash: case Tok::SlashAssign: return OP_I32_DIV_S;
-        case Tok::Percent: case Tok::PercentAssign: return OP_I32_REM_S;
+        case Tok::Slash: case Tok::SlashAssign: return unsigned_cmp ? OP_I32_DIV_U : OP_I32_DIV_S;
+        case Tok::Percent: case Tok::PercentAssign: return unsigned_cmp ? OP_I32_REM_U : OP_I32_REM_S;
+        case Tok::Amp: case Tok::AmpAssign: return OP_I32_AND;
+        case Tok::Pipe: case Tok::PipeAssign: return OP_I32_OR;
+        case Tok::Caret: case Tok::CaretAssign: return OP_I32_XOR;
+        case Tok::Shl: case Tok::ShlAssign: return OP_I32_SHL;
+        case Tok::Shr: case Tok::ShrAssign: return unsigned_cmp ? OP_I32_SHR_U : OP_I32_SHR_S;
         case Tok::Eq: return OP_I32_EQ;
         case Tok::Ne: return OP_I32_NE;
         case Tok::Lt: return unsigned_cmp ? OP_I32_LT_U : OP_I32_LT_S;
@@ -170,6 +187,13 @@ std::uint8_t arith_op(Tok t, bool unsigned_cmp) {
 }
 
 bool is_address(const Type* t) { return is_pointer(t) || is_nullptr(t); }
+
+// Беззнакова операція: порівняння адрес; з unsigned — ділення, остача,
+// порівняння; зсув >> — за типом лівого операнда.
+bool unsigned_op(Tok op, const Type* lhs, const Type* rhs) {
+    if (op == Tok::Shr || op == Tok::ShrAssign || op == Tok::Shl || op == Tok::ShlAssign) return is_uint(lhs);
+    return is_address(lhs) || is_address(rhs) || is_uint(lhs) || is_uint(rhs);
+}
 
 // Скільки байтів займає змінна в пам'яті (посилання — адреса, 4 байти).
 std::uint32_t storage_size(const Type* t) { return is_ref(t) ? 4 : size_of(t); }
@@ -609,6 +633,10 @@ private:
                     const_i32(0);
                     gen(u->operand);
                     op(OP_I32_SUB);
+                } else if (u->op == Tok::Tilde) {
+                    gen(u->operand);
+                    const_i32(-1);
+                    op(OP_I32_XOR);
                 } else if (u->op == Tok::Not) {
                     gen_as(u->operand, &kBool);
                     op(OP_I32_EQZ);
@@ -621,7 +649,7 @@ private:
                 auto* b = static_cast<const Binary*>(e);
                 gen(b->lhs);
                 gen(b->rhs);
-                op(arith_op(b->op, is_address(b->lhs->type) || is_address(b->rhs->type)));
+                op(arith_op(b->op, unsigned_op(b->op, b->lhs->type, b->rhs->type)));
                 break;
             }
             case ExprKind::Logical: {
@@ -746,7 +774,7 @@ private:
             return;
         }
         gen(value);
-        op(arith_op(op_tok, false));
+        op(arith_op(op_tok, unsigned_op(op_tok, target, value->type)));
         if (is_bool(target)) {
             const_i32(0);
             op(OP_I32_NE);

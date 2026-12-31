@@ -23,7 +23,7 @@ enum class Tok {
     KwInt, KwBool, KwVoid, KwTrue, KwFalse, KwIf, KwElse, KwWhile, KwFor,
     KwReturn, KwBreak, KwContinue, KwExtern,
     KwConst, KwNullptr, KwNew, KwDelete, KwSizeof, KwReinterpretCast, KwStruct, KwChar,
-    KwEnum, KwSwitch, KwCase, KwDefault, KwStaticCast,
+    KwEnum, KwSwitch, KwCase, KwDefault, KwStaticCast, KwUnsigned,
     // розділювачі
     LParen, RParen, LBrace, RBrace, LBracket, RBracket, Semi, Comma, Question, Colon, Dot, Arrow,
     // оператори
@@ -32,6 +32,8 @@ enum class Tok {
     Assign, PlusAssign, MinusAssign, StarAssign, SlashAssign, PercentAssign,
     Eq, Ne, Lt, Le, Gt, Ge,
     AndAnd, OrOr, Not, Amp,
+    Pipe, Caret, Tilde, Shl, Shr,
+    AmpAssign, PipeAssign, CaretAssign, ShlAssign, ShrAssign,
 };
 
 const char* tok_name(Tok t);
@@ -41,6 +43,7 @@ struct Token {
     SrcLoc loc;
     std::string_view text;   // для Ident/StrLit — інтернований рядок в арені
     std::int64_t value = 0;  // для IntLit
+    bool is_unsigned = false;  // 0xFFFFFFFF, 10u: тип unsigned
 };
 
 class StringInterner {

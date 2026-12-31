@@ -81,8 +81,12 @@ private:
     Expr* parse_conditional();
     Expr* parse_or();
     Expr* parse_and();
+    Expr* parse_bitor();
+    Expr* parse_bitxor();
+    Expr* parse_bitand();
     Expr* parse_equality();
     Expr* parse_relational();
+    Expr* parse_shift();
     Expr* parse_additive();
     Expr* parse_multiplicative();
     Expr* parse_unary();           // з перетворенням масиву на вказівник

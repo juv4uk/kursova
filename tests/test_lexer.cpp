@@ -57,7 +57,20 @@ int main() {
     CHECK(lex_fails("/* без кінця", "незакритий коментар"));
     CHECK(lex_fails("99999999999", "не влазить"));
     CHECK(lex_fails("#include <cstdio>", "препроцесор"));
-    CHECK(lex_fails("a | b", "побітові"));
+    CHECK(lex_fails("12abc", "суфіксів"));
+    CHECK(lex_fails("0x", "шістнадцяткові"));
+
+    auto t4 = lex(in, "a | b ^ ~c << 2 >> 1 &= |= ^= <<= >>= 0x7Fu 4294967295u 0xFFFFFFFF");
+    std::vector<Tok> k4;
+    for (auto& tok : t4) k4.push_back(tok.kind);
+    std::vector<Tok> w4 = {Tok::Ident, Tok::Pipe, Tok::Ident, Tok::Caret, Tok::Tilde, Tok::Ident, Tok::Shl,
+                           Tok::IntLit, Tok::Shr, Tok::IntLit, Tok::AmpAssign, Tok::PipeAssign, Tok::CaretAssign,
+                           Tok::ShlAssign, Tok::ShrAssign, Tok::IntLit, Tok::IntLit, Tok::IntLit, Tok::End};
+    CHECK(k4 == w4);
+    CHECK(t4[15].value == 127 && t4[15].is_unsigned);
+    CHECK(t4[16].value == 4294967295LL && t4[16].is_unsigned);
+    CHECK(t4[17].value == 4294967295LL && t4[17].is_unsigned);  // шістнадцяткове понад int — unsigned
+    CHECK(!t4[7].is_unsigned);
 
     return check_report("test_lexer");
 }

@@ -14,7 +14,7 @@
 
 namespace kcc {
 
-enum class TypeKind { Void, Int, Bool, Char, Nullptr, Pointer, Reference, Array, Struct, Enum };
+enum class TypeKind { Void, Int, UInt, Bool, Char, Nullptr, Pointer, Reference, Array, Struct, Enum };
 
 struct Type;
 
@@ -51,12 +51,14 @@ struct Type {
 
 inline const Type kVoid{TypeKind::Void, nullptr, false};
 inline const Type kInt{TypeKind::Int, nullptr, false};
+inline const Type kUInt{TypeKind::UInt, nullptr, false};
 inline const Type kBool{TypeKind::Bool, nullptr, false};
 inline const Type kChar{TypeKind::Char, nullptr, false};
 inline const Type kNullptr{TypeKind::Nullptr, nullptr, false};
 
 inline bool is_void(const Type* t) { return t->kind == TypeKind::Void; }
 inline bool is_int(const Type* t) { return t->kind == TypeKind::Int; }
+inline bool is_uint(const Type* t) { return t->kind == TypeKind::UInt; }
 inline bool is_bool(const Type* t) { return t->kind == TypeKind::Bool; }
 inline bool is_char(const Type* t) { return t->kind == TypeKind::Char; }
 inline bool is_pointer(const Type* t) { return t->kind == TypeKind::Pointer; }
@@ -67,7 +69,7 @@ inline bool is_struct(const Type* t) { return t->kind == TypeKind::Struct; }
 inline bool is_aggregate(const Type* t) { return is_array(t) || is_struct(t); }
 inline bool is_enum(const Type* t) { return t->kind == TypeKind::Enum; }
 // Цілі типи в арифметиці й порівняннях (enum тут стає int, як у C++).
-inline bool is_arith(const Type* t) { return is_int(t) || is_bool(t) || is_char(t) || is_enum(t); }
+inline bool is_arith(const Type* t) { return is_int(t) || is_uint(t) || is_bool(t) || is_char(t) || is_enum(t); }
 
 // Тип найглибшого елемента: для int[2][3] — int.
 inline const Type* array_base(const Type* t) {

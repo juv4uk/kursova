@@ -18,6 +18,17 @@ const char* tok_name(Tok t) {
         case Tok::KwCase: return "'case'";
         case Tok::KwDefault: return "'default'";
         case Tok::KwStaticCast: return "'static_cast'";
+        case Tok::KwUnsigned: return "'unsigned'";
+        case Tok::Pipe: return "'|'";
+        case Tok::Caret: return "'^'";
+        case Tok::Tilde: return "'~'";
+        case Tok::Shl: return "'<<'";
+        case Tok::Shr: return "'>>'";
+        case Tok::AmpAssign: return "'&='";
+        case Tok::PipeAssign: return "'|='";
+        case Tok::CaretAssign: return "'^='";
+        case Tok::ShlAssign: return "'<<='";
+        case Tok::ShrAssign: return "'>>='";
         case Tok::KwInt: return "'int'";
         case Tok::KwBool: return "'bool'";
         case Tok::KwVoid: return "'void'";
@@ -167,7 +178,7 @@ Token Lexer::next() {
             {"new", Tok::KwNew},         {"delete", Tok::KwDelete}, {"sizeof", Tok::KwSizeof},
             {"reinterpret_cast", Tok::KwReinterpretCast}, {"struct", Tok::KwStruct}, {"char", Tok::KwChar},
             {"enum", Tok::KwEnum}, {"switch", Tok::KwSwitch}, {"case", Tok::KwCase}, {"default", Tok::KwDefault},
-            {"static_cast", Tok::KwStaticCast},
+            {"static_cast", Tok::KwStaticCast}, {"unsigned", Tok::KwUnsigned},
         };
         auto it = keywords.find(word);
         if (it != keywords.end()) {
@@ -180,15 +191,32 @@ Token Lexer::next() {
     }
 
     if (std::isdigit(static_cast<unsigned char>(c))) {
-        std::int64_t v = c - '0';
-        while (std::isdigit(static_cast<unsigned char>(peek()))) {
-            v = v * 10 + (advance() - '0');
-            if (v > 2147483648LL) error("число не влазить в int");
+        // Десяткові й шістнадцяткові (0x7f), суфікс u — unsigned. Шістнадцяткове
+        // число понад int, але в межах unsigned, саме стає unsigned, як у C++.
+        std::int64_t v = 0;
+        bool hex = c == '0' && (peek() == 'x' || peek() == 'X');
+        if (hex) {
+            advance();
+            if (!std::isxdigit(static_cast<unsigned char>(peek()))) error("після 0x мають іти шістнадцяткові цифри");
+            while (std::isxdigit(static_cast<unsigned char>(peek()))) {
+                char d = advance();
+                v = v * 16 + (std::isdigit(static_cast<unsigned char>(d)) ? d - '0' : (d | 0x20) - 'a' + 10);
+                if (v > 0xFFFFFFFFLL) error("число не влазить в unsigned");
+            }
+        } else {
+            v = c - '0';
+            while (std::isdigit(static_cast<unsigned char>(peek()))) {
+                v = v * 10 + (advance() - '0');
+                if (v > 0xFFFFFFFFLL) error("число не влазить в unsigned");
+            }
         }
-        if (std::isalpha(static_cast<unsigned char>(peek())) || peek() == '_')
-            error("суфікси чисел і не десяткові числа не підтримуються");
+        bool u = match('u') || match('U');
+        if (std::isalnum(static_cast<unsigned char>(peek())) || peek() == '_')
+            error("з суфіксів чисел підтримується лише u");
+        if (!u && !hex && v > 2147483648LL) error("число не влазить в int (для більшого пиши суфікс u)");
         t.kind = Tok::IntLit;
         t.value = v;
+        t.is_unsigned = u || (hex && v > 2147483647LL);
         return t;
     }
 
@@ -262,13 +290,18 @@ Token Lexer::next() {
         case '%': t.kind = match('=') ? Tok::PercentAssign : Tok::Percent; break;
         case '=': t.kind = match('=') ? Tok::Eq : Tok::Assign; break;
         case '!': t.kind = match('=') ? Tok::Ne : Tok::Not; break;
-        case '<': t.kind = match('=') ? Tok::Le : Tok::Lt; break;
-        case '>': t.kind = match('=') ? Tok::Ge : Tok::Gt; break;
-        case '&': t.kind = match('&') ? Tok::AndAnd : Tok::Amp; break;
-        case '|':
-            if (!match('|')) error("побітові оператори не підтримуються");
-            t.kind = Tok::OrOr;
+        case '<':
+            if (match('<')) t.kind = match('=') ? Tok::ShlAssign : Tok::Shl;
+            else t.kind = match('=') ? Tok::Le : Tok::Lt;
             break;
+        case '>':
+            if (match('>')) t.kind = match('=') ? Tok::ShrAssign : Tok::Shr;
+            else t.kind = match('=') ? Tok::Ge : Tok::Gt;
+            break;
+        case '&': t.kind = match('&') ? Tok::AndAnd : match('=') ? Tok::AmpAssign : Tok::Amp; break;
+        case '|': t.kind = match('|') ? Tok::OrOr : match('=') ? Tok::PipeAssign : Tok::Pipe; break;
+        case '^': t.kind = match('=') ? Tok::CaretAssign : Tok::Caret; break;
+        case '~': t.kind = Tok::Tilde; break;
         default:
             fail(t.loc, std::string("незнайомий символ '") + c + "'");
     }

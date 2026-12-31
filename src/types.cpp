@@ -17,6 +17,7 @@ std::string type_name(const Type* t) {
     switch (t->kind) {
         case TypeKind::Void: return t->is_const ? "const void" : "void";
         case TypeKind::Int: return t->is_const ? "const int" : "int";
+        case TypeKind::UInt: return t->is_const ? "const unsigned" : "unsigned";
         case TypeKind::Bool: return t->is_const ? "const bool" : "bool";
         case TypeKind::Char: return t->is_const ? "const char" : "char";
         case TypeKind::Nullptr: return "std::nullptr_t";
@@ -38,6 +39,7 @@ const Type* TypeTable::get(TypeKind kind, const Type* pointee, bool is_const, st
         switch (kind) {
             case TypeKind::Void: return &kVoid;
             case TypeKind::Int: return &kInt;
+            case TypeKind::UInt: return &kUInt;
             case TypeKind::Bool: return &kBool;
             case TypeKind::Char: return &kChar;
             case TypeKind::Nullptr: return &kNullptr;

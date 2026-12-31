@@ -9,8 +9,11 @@ namespace {
 
 bool is_assign_op(Tok t) {
     return t == Tok::Assign || t == Tok::PlusAssign || t == Tok::MinusAssign || t == Tok::StarAssign ||
-           t == Tok::SlashAssign || t == Tok::PercentAssign;
+           t == Tok::SlashAssign || t == Tok::PercentAssign || t == Tok::AmpAssign || t == Tok::PipeAssign ||
+           t == Tok::CaretAssign || t == Tok::ShlAssign || t == Tok::ShrAssign;
 }
+
+bool is_shift(Tok op) { return op == Tok::Shl || op == Tok::Shr; }
 
 bool is_comparison(Tok op) {
     return op == Tok::Eq || op == Tok::Ne || op == Tok::Lt || op == Tok::Le || op == Tok::Gt || op == Tok::Ge;
@@ -20,7 +23,8 @@ std::string quoted(std::string_view s) { return "'" + std::string(s) + "'"; }
 std::string tq(const Type* t) { return "'" + type_name(t) + "'"; }
 
 bool is_type_keyword(Tok k) {
-    return k == Tok::KwInt || k == Tok::KwBool || k == Tok::KwChar || k == Tok::KwVoid || k == Tok::KwConst;
+    return k == Tok::KwInt || k == Tok::KwBool || k == Tok::KwChar || k == Tok::KwVoid || k == Tok::KwConst ||
+           k == Tok::KwUnsigned;
 }
 
 // Значення, як його бачить змінна типу t: bool — 0/1, char — 8 біт зі знаком.
@@ -228,6 +232,11 @@ const Type* Parser::parse_base_type() {
         case Tok::KwBool: base = &kBool; break;
         case Tok::KwChar: base = &kChar; break;
         case Tok::KwVoid: base = &kVoid; break;
+        case Tok::KwUnsigned:  // unsigned або unsigned int
+            if (check(Tok::KwChar)) error_at(peek().loc, "unsigned char не підтримується: є char і unsigned");
+            match(Tok::KwInt);
+            base = &kUInt;
+            break;
         case Tok::KwStruct: {  // struct S: якщо S ще не бачили, це оголошення неповної структури
             const Token& n = expect(Tok::Ident, "після struct");
             if (syms_.lookup(n.text)) error_at(n.loc, quoted(n.text) + " — не структура");
@@ -601,20 +610,31 @@ std::optional<std::int32_t> Parser::eval_const(const Expr* e) const {
             auto l = eval_const(b->lhs), r = eval_const(b->rhs);
             if (!l || !r) return std::nullopt;
             auto ul = static_cast<std::uint32_t>(*l), ur = static_cast<std::uint32_t>(*r);
+            auto i32 = [](std::uint32_t v) { return static_cast<std::int32_t>(v); };
+            const Type* lt = b->lhs->type;  // const не важить: is_uint дивиться на вид
+            const Type* rt = b->rhs->type;
+            bool uns = is_shift(b->op) ? is_uint(lt) : (is_uint(lt) || is_uint(rt));
             switch (b->op) {
-                case Tok::Plus: return static_cast<std::int32_t>(ul + ur);
-                case Tok::Minus: return static_cast<std::int32_t>(ul - ur);
-                case Tok::Star: return static_cast<std::int32_t>(ul * ur);
+                case Tok::Plus: return i32(ul + ur);
+                case Tok::Minus: return i32(ul - ur);
+                case Tok::Star: return i32(ul * ur);
                 case Tok::Slash:
                 case Tok::Percent:
-                    if (*r == 0 || (*l == INT_MIN && *r == -1)) return std::nullopt;
+                    if (*r == 0) return std::nullopt;
+                    if (uns) return i32(b->op == Tok::Slash ? ul / ur : ul % ur);
+                    if (*l == INT_MIN && *r == -1) return std::nullopt;
                     return b->op == Tok::Slash ? *l / *r : *l % *r;
-                case Tok::Eq: return static_cast<std::int32_t>(*l == *r);
-                case Tok::Ne: return static_cast<std::int32_t>(*l != *r);
-                case Tok::Lt: return static_cast<std::int32_t>(*l < *r);
-                case Tok::Le: return static_cast<std::int32_t>(*l <= *r);
-                case Tok::Gt: return static_cast<std::int32_t>(*l > *r);
-                case Tok::Ge: return static_cast<std::int32_t>(*l >= *r);
+                case Tok::Amp: return i32(ul & ur);
+                case Tok::Pipe: return i32(ul | ur);
+                case Tok::Caret: return i32(ul ^ ur);
+                case Tok::Shl: return i32(ul << (ur & 31));
+                case Tok::Shr: return uns ? i32(ul >> (ur & 31)) : (*l >> (ur & 31));
+                case Tok::Eq: return i32(*l == *r);
+                case Tok::Ne: return i32(*l != *r);
+                case Tok::Lt: return i32(uns ? ul < ur : *l < *r);
+                case Tok::Le: return i32(uns ? ul <= ur : *l <= *r);
+                case Tok::Gt: return i32(uns ? ul > ur : *l > *r);
+                case Tok::Ge: return i32(uns ? ul >= ur : *l >= *r);
                 default: return std::nullopt;
             }
         }
@@ -635,6 +655,7 @@ std::optional<std::int32_t> Parser::eval_const(const Expr* e) const {
             auto v = eval_const(u->operand);
             if (!v) return std::nullopt;
             if (u->op == Tok::Minus) return static_cast<std::int32_t>(0u - static_cast<std::uint32_t>(*v));
+            if (u->op == Tok::Tilde) return ~*v;
             if (u->op == Tok::Not) return *v == 0 ? 1 : 0;
             return *v;
         }
@@ -723,6 +744,7 @@ Stmt* Parser::parse_stmt() {
         case Tok::KwVoid:
         case Tok::KwConst:
         case Tok::KwChar:
+        case Tok::KwUnsigned:
         case Tok::KwEnum:
         case Tok::KwStruct: return parse_var_decl();
         case Tok::KwSwitch: return parse_switch();
@@ -1109,7 +1131,7 @@ Expr* Parser::convert(Expr* e, const Type* to, const char* where) {
     if (is_enum(to)) {  // з int у enum лише явно: static_cast<E>(n)
         return bad();
     }
-    if (is_int(to) || is_char(to)) {  // у char значення обрізає генератор (8 біт зі знаком)
+    if (is_int(to) || is_uint(to) || is_char(to)) {  // у char значення обрізає генератор (8 біт зі знаком)
         if (is_arith(from)) return e;
         return bad();
     }
@@ -1281,7 +1303,10 @@ Expr* Parser::make_binary(Tok op, Expr* l, Expr* r, SrcLoc loc) {
     e->op = op;
     e->lhs = l;
     e->rhs = r;
-    e->type = is_comparison(op) ? &kBool : &kInt;  // bool в арифметиці стає int, як у C++
+    // bool, char і enum в арифметиці стають int, як у C++; з unsigned — unsigned.
+    // Тип зсуву — тип лівого операнда, а не спільний.
+    bool uns = is_shift(op) ? is_uint(lt) : (is_uint(lt) || is_uint(rt));
+    e->type = is_comparison(op) ? &kBool : uns ? &kUInt : &kInt;
     return e;
 }
 
@@ -1383,10 +1408,38 @@ Expr* Parser::parse_or() {
 }
 
 Expr* Parser::parse_and() {
-    Expr* e = parse_equality();
+    Expr* e = parse_bitor();
     while (check(Tok::AndAnd)) {
         SrcLoc loc = advance().loc;
-        e = make_binary(Tok::AndAnd, e, parse_equality(), loc);
+        e = make_binary(Tok::AndAnd, e, parse_bitor(), loc);
+    }
+    return e;
+}
+
+// Пріоритети як у C++: | нижче ^, ^ нижче &, & нижче ==.
+Expr* Parser::parse_bitor() {
+    Expr* e = parse_bitxor();
+    while (check(Tok::Pipe)) {
+        SrcLoc loc = advance().loc;
+        e = make_binary(Tok::Pipe, e, parse_bitxor(), loc);
+    }
+    return e;
+}
+
+Expr* Parser::parse_bitxor() {
+    Expr* e = parse_bitand();
+    while (check(Tok::Caret)) {
+        SrcLoc loc = advance().loc;
+        e = make_binary(Tok::Caret, e, parse_bitand(), loc);
+    }
+    return e;
+}
+
+Expr* Parser::parse_bitand() {
+    Expr* e = parse_equality();
+    while (check(Tok::Amp)) {
+        SrcLoc loc = advance().loc;
+        e = make_binary(Tok::Amp, e, parse_equality(), loc);
     }
     return e;
 }
@@ -1401,8 +1454,17 @@ Expr* Parser::parse_equality() {
 }
 
 Expr* Parser::parse_relational() {
-    Expr* e = parse_additive();
+    Expr* e = parse_shift();
     while (check(Tok::Lt) || check(Tok::Le) || check(Tok::Gt) || check(Tok::Ge)) {
+        const Token& op = advance();
+        e = make_binary(op.kind, e, parse_shift(), op.loc);
+    }
+    return e;
+}
+
+Expr* Parser::parse_shift() {
+    Expr* e = parse_additive();
+    while (check(Tok::Shl) || check(Tok::Shr)) {
         const Token& op = advance();
         e = make_binary(op.kind, e, parse_additive(), op.loc);
     }
@@ -1461,6 +1523,7 @@ Expr* Parser::parse_unary_operand() {
     switch (t.kind) {
         case Tok::Plus:
         case Tok::Minus:
+        case Tok::Tilde:
         case Tok::Not: {
             advance();
             Expr* operand = parse_unary();
@@ -1474,7 +1537,7 @@ Expr* Parser::parse_unary_operand() {
             u->loc = t.loc;
             u->op = t.kind;
             u->operand = operand;
-            u->type = t.kind == Tok::Not ? &kBool : &kInt;
+            u->type = t.kind == Tok::Not ? &kBool : is_uint(ot) ? &kUInt : &kInt;
             return u;
         }
         case Tok::PlusPlus:
@@ -1643,12 +1706,12 @@ Expr* Parser::parse_primary() {
     const Token& t = advance();
     switch (t.kind) {
         case Tok::IntLit: {
-            if (t.value > 2147483647LL) error_at(t.loc, "число не влазить в int");
+            if (!t.is_unsigned && t.value > 2147483647LL) error_at(t.loc, "число не влазить в int");
             IntLit* e = node<IntLit>();
             e->kind = ExprKind::IntLit;
-            e->type = &kInt;
+            e->type = t.is_unsigned ? &kUInt : &kInt;
             e->loc = t.loc;
-            e->value = static_cast<std::int32_t>(t.value);
+            e->value = static_cast<std::int32_t>(static_cast<std::uint32_t>(t.value));
             return e;
         }
         case Tok::CharLit: {
