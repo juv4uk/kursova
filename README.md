@@ -1,7 +1,7 @@
 # Курсова робота з ООП
 
-<p><a href="https://github.com/juv4uk/kursova/actions/workflows/ci.yml?query=branch%3Amain+is%3Asuccess"><strong>▶ Завантажити компілятор для переглядача (артефакт kcc-browser)</strong></a></p>
-<sub>Відкрий найновіший прогін, унизу в Artifacts завантаж kcc-browser (потрібно увійти в GitHub), розпакуй і відкрий kcc.html.</sub>
+<p><a href="https://github.com/juv4uk/kursova/actions/workflows/ci.yml?query=branch%3Amain+is%3Asuccess"><strong>▶ Відкрити компілятор kcc у переглядачі (kcc.html з останнього прогону CI)</strong></a></p>
+<sub>Відкрий найновіший прогін і в розділі Artifacts натисни kcc.html (потрібно увійти в GitHub), тоді відкрий завантажений файл у переглядачі.</sub>
 
 - **Дисципліна:** Об’єктно-орієнтоване програмування
 - **Група:** 31 ІПЗ
@@ -28,14 +28,14 @@ GitHub не відкриває HTML як сторінку: на сайті ти 
 Тому файл треба завантажити. Є два способи.
 
 **Артефакт з CI.** На кожен пуш у main CI (`.github/workflows/ci.yml`, задача
-«Компілятор у браузері (kcc.html)») збирає kcc у WebAssembly і кладе
-артефакт **kcc-browser**: `kcc.html`, `kcc-compiler.wasm` і сторінки прикладів.
+«Компілятор у браузері (kcc.html)») збирає kcc у WebAssembly і кладе один
+файл — артефакт **kcc.html**, без архіву. Компілятор уже вшито всередину.
 
 1. Відкрий [успішні прогони CI на main](https://github.com/juv4uk/kursova/actions/workflows/ci.yml?query=branch%3Amain+is%3Asuccess)
    і вибери найновіший.
-2. Унизу сторінки прогону, в розділі **Artifacts**, натисни **kcc-browser**
-   (потрібно увійти в GitHub). Завантажиться zip.
-3. Розпакуй його й відкрий `kcc.html` у браузері.
+2. Унизу сторінки прогону, в розділі **Artifacts**, натисни **kcc.html**
+   (потрібно увійти в GitHub).
+3. Відкрий завантажений `kcc.html` у браузері.
 
 Артефакт GitHub зберігає 90 днів, а свіжий з'являється після кожного пуша.
 
