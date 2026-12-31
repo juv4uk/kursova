@@ -907,42 +907,35 @@ Ty parse_assign() {
     return parse_or();
 }
 
-bool dereference_assignment_ahead() {
-    if (!is("*") || nxt.kind != IDENT) return false;
-    Lexer saved_lexer = lx;
-    Token saved_cur = cur;
-    Token saved_nxt = nxt;
-    Token third;
-    lex(third);
-    lx = saved_lexer;
-    cur = saved_cur;
-    nxt = saved_nxt;
-    return at_assign_op(third);
-}
-
 void parse_expr_stmt() {
-    // Запис через розіменований вказівник: лише форма *ім'я = значення.
-    // Звичайний вираз *p + 1 проходить загальним парсером.
-    if (dereference_assignment_ahead()) {
-        advance();  // *
+    // Окрема інструкція запису або відкидання прочитаного значення: *p = value; / *p;
+    if (accept("*")) {
         Ty pointer = parse_unary();
         Ty target;
         if (pointer == TY_INT_PTR) target = TY_INT;
         else if (pointer == TY_BOOL_PTR) target = TY_BOOL;
         else if (pointer == TY_CHAR_PTR) target = TY_CHAR;
-        else error("записувати можна лише через типізований вказівник");
+        else error("операція потребує типізованого вказівника");
 
-        expect("=");
-        int address = add_local("", TY_INT)->index;
-        emit_local(OP_LOCAL_SET, address);
-        emit_null_check(address);
-        Ty value = parse_assign();
-        convert(value, target);
-        int temp = add_local("", TY_INT)->index;
-        emit_local(OP_LOCAL_SET, temp);
-        emit_local(OP_LOCAL_GET, address);
-        emit_local(OP_LOCAL_GET, temp);
-        emit_i32_store();
+        if (accept("=")) {
+            int address = add_local("", TY_INT)->index;
+            emit_local(OP_LOCAL_SET, address);
+            emit_null_check(address);
+            Ty value = parse_assign();
+            convert(value, target);
+            int temp = add_local("", TY_INT)->index;
+            emit_local(OP_LOCAL_SET, temp);
+            emit_local(OP_LOCAL_GET, address);
+            emit_local(OP_LOCAL_GET, temp);
+            emit_i32_store();
+        } else {
+            int address = add_local("", TY_INT)->index;
+            emit_local(OP_LOCAL_SET, address);
+            emit_null_check(address);
+            emit_local(OP_LOCAL_GET, address);
+            emit_i32_load();
+            emit(OP_DROP);
+        }
         return;
     }
     Ty t = parse_assign();
