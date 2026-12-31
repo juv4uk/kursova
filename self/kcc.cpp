@@ -4,9 +4,9 @@
 // вивід і код виходу 1.
 //
 // За Віртом: один прохід. Парсер одразу пише код wasm, дерева розбору немає.
-// Зараз мова stage 1 — int, bool, char, void; функції з параметрами, extern "C"
-// імпорти; змінні в локалях wasm; if/else, while, for, break, continue,
-// return; арифметика над int і char із 8-бітним знаковим звуженням char.
+// Зараз мова stage 1 — int, bool, char, типізовані вказівники й void;
+// глобальні значення в лінійній пам'яті; адреса глобального скаляра через &
+// та читання через *. Запис через * і динамічна пам'ять ще не підтримані.
 // Ця сама програма — правильний C++, тож g++ теж її збирає: так перевіряємо,
 // що stage 1 у wasm і в рідній збірці дає ті самі байти.
 extern "C" int getchar();
@@ -350,7 +350,7 @@ struct Local {
 struct Global {
     char name[MAX_TEXT];
     Ty ty;
-    int index;
+    int address;
     int initial;
 };
 
@@ -467,8 +467,8 @@ enum Op {
     OP_LOCAL_GET = 0x20,
     OP_LOCAL_SET = 0x21,
     OP_LOCAL_TEE = 0x22,
-    OP_GLOBAL_GET = 0x23,
-    OP_GLOBAL_SET = 0x24,
+    OP_I32_LOAD = 0x28,
+    OP_I32_STORE = 0x36,
     OP_I32_CONST = 0x41,
     OP_I32_EQZ = 0x45,
     OP_I32_EQ = 0x46,
@@ -500,9 +500,21 @@ void emit_local(int op, int index) {
     buf_uleb(*code, static_cast<unsigned>(index));
 }
 
-void emit_global(int op, int index) {
-    emit(op);
-    buf_uleb(*code, static_cast<unsigned>(index));
+void emit_i32_load() {
+    emit(OP_I32_LOAD);
+    buf_uleb(*code, 2u);  // вирівнювання 4 байти
+    buf_uleb(*code, 0u);
+}
+
+void emit_i32_store() {
+    emit(OP_I32_STORE);
+    buf_uleb(*code, 2u);
+    buf_uleb(*code, 0u);
+}
+
+void emit_global_get(int index) {
+    emit_const(globals[index].address);
+    emit_i32_load();
 }
 
 void open_block(int op, int type) {
@@ -603,13 +615,17 @@ Ty inc_dec(Local* l, bool increment, bool prefix) {
 Ty inc_dec_global(int index, bool increment, bool prefix) {
     Global* g = &globals[index];
     if (g->ty != TY_INT && g->ty != TY_CHAR) error("++/-- лише для int або char");
-    emit_global(OP_GLOBAL_GET, g->index);
-    if (!prefix) emit_global(OP_GLOBAL_GET, g->index);
+    int temp = add_local("", TY_INT)->index;
+    emit_global_get(index);
+    emit_local(OP_LOCAL_SET, temp);
+    if (!prefix) emit_local(OP_LOCAL_GET, temp);
+    emit_const(g->address);
+    emit_local(OP_LOCAL_GET, temp);
     emit_const(1);
     emit(increment ? OP_I32_ADD : OP_I32_SUB);
     if (g->ty == TY_CHAR) convert(TY_INT, TY_CHAR);
-    emit_global(OP_GLOBAL_SET, g->index);
-    if (prefix) emit_global(OP_GLOBAL_GET, g->index);
+    emit_i32_store();
+    if (prefix) emit_global_get(index);
     return g->ty;
 }
 
@@ -661,7 +677,7 @@ Ty parse_primary() {
                 advance();
                 return inc_dec_global(g, inc, false);
             }
-            emit_global(OP_GLOBAL_GET, globals[g].index);
+            emit_global_get(g);
             return globals[g].ty;
         }
         error("змінну не оголошено");
@@ -671,6 +687,36 @@ Ty parse_primary() {
 }
 
 Ty parse_unary() {
+    if (accept("&")) {
+        if (cur.kind != IDENT) error("адресується лише глобальна змінна");
+        int g = find_global(cur.text);
+        if (g < 0) error("адреса локальної змінної поки не підтримується");
+        Global* value = &globals[g];
+        Ty pointer_type = value->ty == TY_INT ? TY_INT_PTR :
+                          value->ty == TY_BOOL ? TY_BOOL_PTR :
+                          value->ty == TY_CHAR ? TY_CHAR_PTR : TY_VOID;
+        if (pointer_type == TY_VOID)
+            error("адреса глобального вказівника поки не підтримується");
+        advance();
+        emit_const(value->address);
+        return pointer_type;
+    }
+    if (accept("*")) {
+        Ty pointer_type = parse_unary();
+        if (pointer_type == TY_INT_PTR) {
+            emit_i32_load();
+            return TY_INT;
+        }
+        if (pointer_type == TY_BOOL_PTR) {
+            emit_i32_load();
+            return TY_BOOL;
+        }
+        if (pointer_type == TY_CHAR_PTR) {
+            emit_i32_load();
+            return TY_CHAR;
+        }
+        error("розіменовується лише типізований вказівник");
+    }
     if (accept("-")) {
         emit_const(0);
         Ty t = parse_unary();
@@ -832,18 +878,19 @@ Ty parse_assign() {
             bool plain = is("=");
             int op = arith_op(cur.text);
             advance();
+            emit_const(v->address);
             if (!plain) {
                 if (v->ty != TY_INT && v->ty != TY_CHAR)
                     error("складене присвоєння лише для int або char");
-                emit_global(OP_GLOBAL_GET, v->index);
+                emit_global_get(g);
             }
             convert(parse_assign(), plain ? v->ty : TY_INT);
             if (!plain) {
                 emit(op);
                 if (v->ty == TY_CHAR) convert(TY_INT, TY_CHAR);
             }
-            emit_global(OP_GLOBAL_SET, v->index);
-            emit_global(OP_GLOBAL_GET, v->index);
+            emit_i32_store();
+            emit_global_get(g);
             return v->ty;
         }
         error("змінну не оголошено");
@@ -1064,7 +1111,7 @@ void parse_global_decl(Ty ty, char* first_name) {
         Global* g = &globals[nglobals];
         copy_str(g->name, name, MAX_TEXT);
         g->ty = ty;
-        g->index = nglobals;
+        g->address = 4 + nglobals * 4;
         g->initial = initial;
         ++nglobals;
         if (!accept(",")) break;
@@ -1212,20 +1259,6 @@ void write_module() {
     buf_uleb(sec, 1u);
     buf_section(out, 5, sec);
 
-    // 6: змінні рівня модуля (глобальні int, bool і char).
-    if (nglobals > 0) {
-        sec.len = 0;
-        buf_uleb(sec, static_cast<unsigned>(nglobals));
-        for (int i = 0; i < nglobals; ++i) {
-            buf_byte(sec, 0x7f);  // i32
-            buf_byte(sec, 0x01);  // mutable
-            buf_byte(sec, 0x41);  // i32.const
-            buf_sleb(sec, globals[i].initial);
-            buf_byte(sec, 0x0b);  // end
-        }
-        buf_section(out, 6, sec);
-    }
-
     // 7: експорт main і memory
     sec.len = 0;
     buf_uleb(sec, 2u);
@@ -1245,6 +1278,25 @@ void write_module() {
         buf_bytes(sec, funcs[i].code);
     }
     buf_section(out, 10, sec);
+
+    // 11: глобальні значення в лінійній пам'яті, починаючи з адреси 4.
+    if (nglobals > 0) {
+        sec.len = 0;
+        buf_uleb(sec, 1u);
+        buf_byte(sec, 0x00);  // активний сегмент пам'яті 0
+        buf_byte(sec, 0x41);  // i32.const
+        buf_sleb(sec, 4);
+        buf_byte(sec, 0x0b);  // end
+        buf_uleb(sec, static_cast<unsigned>(nglobals * 4));
+        for (int i = 0; i < nglobals; ++i) {
+            unsigned value = static_cast<unsigned>(globals[i].initial);
+            buf_byte(sec, static_cast<int>(value & 0xffu));
+            buf_byte(sec, static_cast<int>((value >> 8) & 0xffu));
+            buf_byte(sec, static_cast<int>((value >> 16) & 0xffu));
+            buf_byte(sec, static_cast<int>((value >> 24) & 0xffu));
+        }
+        buf_section(out, 11, sec);
+    }
 
     for (int i = 0; i < out.len; ++i) putchar(out.data[i] & 0xff);
     buf_free(sec);
