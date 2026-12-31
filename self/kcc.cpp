@@ -1771,6 +1771,88 @@ Ty parse_index_postfix(Ty t) {
 }
 
 Ty parse_unary() {
+    if (accept("sizeof")) {
+        expect("(");
+        int measured_size = 0;
+        bool measured = false;
+
+        // sizeof(type): розмір відомий без генерації коду.
+        if (at_type()) {
+            Ty measured_type = parse_type(nullptr);
+            if (measured_type == TY_VOID)
+                error("sizeof не застосовується до void");
+            if (is_struct(measured_type) && !structs[struct_index(measured_type)].complete)
+                error("sizeof не застосовується до неповної структури");
+            measured_size = size_of(measured_type);
+            measured = true;
+        }
+
+        // Рядковий літерал — масив char, включно з завершальним нулем.
+        if (!measured && cur.kind == STRING) {
+            int literal_length = 0;
+            while (cur.kind == STRING) {
+                literal_length += cur.slen;
+                advance();
+            }
+            measured_size = literal_length + 1;
+            measured = true;
+        }
+
+        // Ім'я масиву не перетворюється на вказівник у sizeof(array).
+        if (!measured && cur.kind == IDENT &&
+            nxt.kind == PUNCT && same(nxt.text, ")")) {
+            Local* array_local = find_local(cur.text);
+            if (array_local && is_array(array_local->ty)) {
+                measured_size = size_of(array_local->ty);
+                advance();
+                measured = true;
+            } else {
+                int array_global = find_global(cur.text);
+                if (array_global >= 0 && is_array(globals[array_global].ty)) {
+                    measured_size = size_of(globals[array_global].ty);
+                    advance();
+                    measured = true;
+                }
+            }
+        }
+
+        // Для інших виразів парсимо лише тип. Згенеровані інструкції,
+        // тимчасові слоти й побічний стан new/string-пулу відкочуємо:
+        // sizeof не виконує свій операнд.
+        if (!measured) {
+            int saved_code_length = code->len;
+            int saved_temp_count = wasm_temp_count;
+            int saved_heap_bytes = heap_byte_count_local;
+            int saved_heap_pointer = heap_pointer_local;
+            int saved_heap_kind = heap_allocation_kind;
+            int saved_string_length = str_pool_len;
+            int saved_string_count = nstrings;
+
+            Ty operand_type = parse_assign();
+            if (operand_type == TY_VOID)
+                error("sizeof потребує вираз зі значенням");
+            if (is_array(operand_type)) {
+                measured_size = size_of(operand_type);
+            } else if (is_struct(operand_type) &&
+                       !structs[struct_index(operand_type)].complete) {
+                error("sizeof не застосовується до неповної структури");
+            } else {
+                measured_size = size_of(operand_type);
+            }
+
+            code->len = saved_code_length;
+            wasm_temp_count = saved_temp_count;
+            heap_byte_count_local = saved_heap_bytes;
+            heap_pointer_local = saved_heap_pointer;
+            heap_allocation_kind = saved_heap_kind;
+            str_pool_len = saved_string_length;
+            nstrings = saved_string_count;
+        }
+
+        expect(")");
+        emit_const(measured_size);
+        return TY_INT;
+    }
     if (accept("new")) {
         Ty element = parse_type(nullptr);
         if (element == TY_VOID) error("new не для void");
