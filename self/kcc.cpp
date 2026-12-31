@@ -605,7 +605,7 @@ const int MAX_SWITCH_CASES = 64;
 // займають свій розмір, тож межа - стала, а не 4 + nglobals * 4.
 const int GLOBAL_DATA_MAX = 262144;
 int global_bytes = 0;
-char gdata[GLOBAL_DATA_MAX];
+char* gdata = nullptr;
 // Рядкові літерали: унікальні байти лежать у пулі, у модулі вони йдуть
 // окремим сегментом даних за адресою STR_BASE — вище глобальних, нижче
 // резерву стека. Однакові літерали ділять одну копію, як у Stage 0.
@@ -2932,6 +2932,11 @@ void write_module() {
 }
 
 int main() {
+    // Буфер вихідних глобальних даних живе в купі, щоб не займав увесь
+    // статичний ліміт разом із таблицями самого компілятора.
+    gdata = new char[GLOBAL_DATA_MAX];
+    for (int i = 0; i < GLOBAL_DATA_MAX; ++i) gdata[i] = 0;
+
     // Stage 0 додає цей прихований імпорт у кожен модуль, навіть без виклику.
     Ty runtime_error_params[1] = { TY_INT };
     declare_func("kcc_runtime_error", TY_VOID, 1, runtime_error_params, true);
