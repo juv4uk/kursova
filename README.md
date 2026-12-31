@@ -1,6 +1,6 @@
 # Курсова робота з ООП
 
-<p><a href="https://juv4uk.github.io/kursova/"><strong>▶ Відкрити компілятор kcc у переглядачі</strong></a> · <a href="https://github.com/juv4uk/kursova/actions/workflows/ci.yml?query=branch%3Amain+is%3Asuccess">kcc.html з CI</a> · <a href="https://github.com/juv4uk/kursova/releases">релізи</a></p>
+<p><a href="https://juv4uk.github.io/kursova/"><strong>▶ Відкрити компілятор kcc у переглядачі</strong></a> · <a href="https://github.com/juv4uk/kursova/actions/workflows/ci.yml?query=branch%3Amain+is%3Asuccess">kcc.html з CI</a> · <a href="https://github.com/juv4uk/kursova/releases">чернетки релізів</a></p>
 <sub>Сторінка відкривається одразу, встановлювати нічого не треба.</sub>
 
 - **Дисципліна:** Об’єктно-орієнтоване програмування
@@ -38,13 +38,13 @@ GitHub не відкриває HTML як сторінку: на сайті ти 
 
 Артефакт GitHub зберігає 90 днів, а свіжий з'являється після кожного пуша.
 
-**Реліз.** Після успішних перевірок Linux GCC + ASan/UBSan, Linux
-Clang, Windows MSVC і браузерної збірки CI публікує реліз. У ньому є
+**Чернетка релізу.** Після успішних перевірок Linux GCC + ASan/UBSan, Linux
+Clang, Windows MSVC і браузерної збірки CI створює чернетку релізу. У ній є
 виконувані файли для трьох платформних збірок, самодостатній `kcc.html`,
 початковий `kcc-stage1.wasm`, зібраний Stage 0, і файл `SHA256SUMS`.
 Це проміжна збірка: Stage 1 ще не компілює власний `self/kcc.cpp`, тому
-реліз не є підтвердженням самозбірки. Релізи доступні у
-[Releases](https://github.com/juv4uk/kursova/releases).
+чернетка не є підтвердженням самозбірки. Чернетки доступні у
+[Releases](https://github.com/juv4uk/kursova/releases); вони не публікуються як звичайні випуски.
 
 **Файл із репозиторію, на телефоні (Android, Chrome):**
 
@@ -200,13 +200,14 @@ Clang, Windows MSVC і браузерної збірки CI публікує р�
     поточний стан і задачі — у [`docs/bootstrap.md`](docs/bootstrap.md).
     Початковий Stage 1 збирається Stage 0, але **поки не компілює власний
     `self/kcc.cpp`**. Частина можливостей Stage 1 уже реалізована:
-    `const`-скаляри й `const T*`, типізовані вказівники, адресація через
-    `&` і `*`, кадри викликів, арифметика та індексація вказівників,
-    `++/--`, `+=/-=`, структури з полями й доступом через `.`/`->`,
+    `const`-скаляри, `const T*`, типізовані вказівники, адресація через
+    `&` і `*`, кадри викликів, арифметика й індексація вказівників,
+    `++/--`, `+=/-=`, структури з полями, `T&`/`const T&` для структур,
+    локальні й глобальні фіксовані масиви, масиви в полях та `a[i]`/`p.tag[i]`,
     `enum`, обмежений `switch`, 32-бітний `unsigned`, `static_cast`,
-    побітові операції та `new[]`/`delete[]`. Ратчет
-    `stage1_self_progress` зупиняється на `Buf&` у рядку 63: посилання
-    в параметрах (issue #4). Stage 2 і Stage 3 ще не створені.
+    побітові операції, `new[]`/`delete[]` і рядкові літерали. Ратчет
+    `stage1_self_progress` доходить до рядка 329; наступна перешкода —
+    присвоєння структури за значенням (`cur = nxt`). Stage 2 і Stage 3 ще не створені.
     Демонстраційні приклади не є критерієм самозбірки.
 12. Конструктори й деструктори, placement new і явний виклик деструктора в
     самій мові — коли вони спростять код самозбірного компілятора.
@@ -275,4 +276,4 @@ build/kcc examples/primes.cpp --stats         # ще й статистика а�
 - `examples/` — приклади, `examples/mistakes/` — типові помилки з пам'яттю для показу,
   `tests/` — тести, `demo/` — готові сторінки для показу
 - `.github/workflows/ci.yml` — CI: Linux (GCC і Clang), Windows (MSVC);
-  після успіху публікує реліз
+  після успіху створює чернетку релізу
