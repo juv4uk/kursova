@@ -1894,9 +1894,60 @@ bool at_assign_op(const Token& t) {
 }
 
 // x = v, x += v ...: значення присвоєння лишається на стеку (local.tee).
+
+// Присвоєння структури цілком: a = b. Адреса джерела вже в temp src_temp,
+// адреса цілі — у dst_temp; копіюємо побайтно (size відомий на компіляції).
+void emit_struct_copy(int dst_temp, int src_temp, int size) {
+    for (int i = 0; i < size; ++i) {
+        emit_local(OP_LOCAL_GET, dst_temp);
+        emit_const(i);
+        emit(OP_I32_ADD);
+        emit_local(OP_LOCAL_GET, src_temp);
+        emit_const(i);
+        emit(OP_I32_ADD);
+        emit(OP_I32_LOAD8_S);
+        buf_uleb(*code, 0u);
+        buf_uleb(*code, 0u);
+        emit(OP_I32_STORE8);
+        buf_uleb(*code, 0u);
+        buf_uleb(*code, 0u);
+    }
+}
+
+// Джерело присвоєння структури — лише змінна того самого типу структури.
+void emit_struct_source(Ty ty) {
+    if (cur.kind != IDENT) error("структуру можна лише присвоїти зі змінної");
+    Local* src = find_local(cur.text);
+    if (src) {
+        if (src->ty != ty) error("несумісний тип структури");
+        advance();
+        emit_local_address(src->index);
+        return;
+    }
+    int g = find_global(cur.text);
+    if (g < 0) error("змінну не оголошено");
+    if (globals[g].ty != ty) error("несумісний тип структури");
+    advance();
+    emit_const(globals[g].address);
+}
+
 Ty parse_assign() {
     if (cur.kind == IDENT && at_assign_op(nxt)) {
         Local* l = find_local(cur.text);
+        if (l && is_struct(l->ty)) {
+            if (l->is_const) error("не можна змінювати const-змінну");
+            if (!same(nxt.text, "=")) error("структуру можна лише присвоїти цілком");
+            advance();
+            advance();
+            emit_struct_source(l->ty);
+            int src_temp = alloc_temp();
+            emit_local(OP_LOCAL_SET, src_temp);
+            emit_local_address(l->index);
+            int dst_temp = alloc_temp();
+            emit_local(OP_LOCAL_SET, dst_temp);
+            emit_struct_copy(dst_temp, src_temp, size_of(l->ty));
+            return TY_VOID;
+        }
         if (l && is_reference(l->ty)) {
             if (l->is_const) error("не можна змінювати const-змінну");
             Ty target = ref_target(l->ty);
@@ -1973,6 +2024,21 @@ Ty parse_assign() {
             return l->ty;
         }
         int g = find_global(cur.text);
+        if (g >= 0 && is_struct(globals[g].ty)) {
+            if (globals[g].is_const) error("не можна змінювати const-змінну");
+            if (!same(nxt.text, "=")) error("структуру можна лише присвоїти цілком");
+            Ty sty = globals[g].ty;
+            advance();
+            advance();
+            emit_struct_source(sty);
+            int src_temp = alloc_temp();
+            emit_local(OP_LOCAL_SET, src_temp);
+            emit_const(globals[g].address);
+            int dst_temp = alloc_temp();
+            emit_local(OP_LOCAL_SET, dst_temp);
+            emit_struct_copy(dst_temp, src_temp, size_of(sty));
+            return TY_VOID;
+        }
         if (g >= 0) {
             Global* v = &globals[g];
             if (v->is_const) error("не можна змінювати const-змінну");
