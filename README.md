@@ -1,5 +1,8 @@
 # Курсова робота з ООП
 
+<p><a href="https://raw.githack.com/juv4uk/kursova/main/demo/kcc.html"><strong>▶ Відкрити компілятор kcc у переглядачі</strong></a> · <a href="https://github.com/juv4uk/kursova/raw/main/demo/kcc.html">завантажити сторінку</a></p>
+<sub>Працює на телефоні й на комп'ютері, встановлювати нічого не треба.</sub>
+
 - **Дисципліна:** Об’єктно-орієнтоване програмування
 - **Група:** 31 ІПЗ
 - **Викладач:** Михайло Баран
