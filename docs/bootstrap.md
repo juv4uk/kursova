@@ -75,7 +75,7 @@ C++, яким написано `src/` (стандартна бібліотека
 | 31.12.2026 | f065eef | побітові `& \| ^ ~ << >>`, `unsigned`, `0x…`, суфікс `u`; LEB128 | 117 |
 | 31.12.2026 | b185fef | stage 1, крок A: `self/kcc.cpp` | 126 |
 | 31.12.2026 | da1637b | stage 1, крок B: знаковий `char`, звуження до 8 бітів, `++` і складене присвоєння; тест `stage1_char` | 127 |
-| 31.12.2026 | 180808a / 0ef5042 | stage 1, B1: глобальні скалярні `int`, `bool`, `char`; тест `stage1_globals` | 120 CTest |
+| 31.12.2026 | 180808a / 0ef5042 / e1df21e | stage 1, B1: глобальні скалярні `int`, `bool`, `char`; прихований імпорт `kcc_runtime_error`; тест `stage1_globals` | 121 CTest |
 
 **Stage 1, крок A.** `self/kcc.cpp` — однопрохідний компілятор за Віртом:
 лексер, парсер, що одразу пише байти wasm, і збирач модуля. Дерева розбору
@@ -92,11 +92,15 @@ C++, яким написано `src/` (стандартна бібліотека
 працюють читання, присвоєння, складені присвоєння й `++`/`--`. Тести
 `tests/stage1/char.cpp` і `tests/stage1/globals.cpp` порівнюють виконання
 stage 1 зі stage 0, зокрема звуження `char` понад 127. У
-[CI 52950044370](https://github.com/juv4uk/kursova/actions/runs/52950044370)
-усі 120 тестів CTest пройшли, включно з `stage1_globals`; Linux GCC, Linux
-Clang, Windows MSVC і браузерна збірка завершилися успішно, чернетку релізу
-створено автоматично. Вказівники, `new`/`delete`, масиви й рядки ще не
-реалізовані у stage 1.
+[CI 52950841292](https://github.com/juv4uk/kursova/actions/runs/52950841292)
+усі 121 тест CTest пройшли, включно з `stage1_globals`; Linux GCC, Linux
+Clang, Windows MSVC і браузерна збірка завершилися успішно. Фінальний job
+збирає `self/kcc.cpp` компілятором Stage 0 у `kcc-stage1.wasm`, запускає
+Stage 1 для компіляції `examples/hello.cpp` і звіряє стандартний вивід та
+код завершення з результатом Stage 0. Чернетка
+[релізу `kursova-e1df21e4e55a`](https://github.com/juv4uk/kursova/releases/tag/untagged-ce5eb8a39718ebed5451)
+містить `kcc-stage1.wasm` і `SHA256SUMS`. Вказівники, `new`/`delete`,
+масиви й рядки ще не реалізовані у stage 1.
 Ввід — джерело через `getchar`, вивід — байти `.wasm` через `putchar`,
 помилка — текст і `exit(1)`.
 
