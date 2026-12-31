@@ -2195,7 +2195,7 @@ void parse_expr_stmt() {
             emit_field_store(elem);
             return;
         }
-        if (is_pointer(pointer)) {
+        if (is_pointer(pointer) && !is_struct_ptr(pointer)) {
             advance();
             if (l) emit_local_load(l->index, l->ty);
             else emit_global_get(g);
