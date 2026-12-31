@@ -61,7 +61,11 @@ let from = 0;
 for (;;) {
   const i = out.indexOf(marker, from);
   if (i < 0) break;
-  at = i;
+  // Маркер може трапитись і в тексті самої помилки (Stage 1 друкує текст
+  // токена в лапках: "(біля 'self: рядок ')" для рядкового літерала), тож
+  // беремо лише ті входження, за якими справді йде число.
+  const after = i + marker.length;
+  if (after < out.length && out[after] >= 0x30 && out[after] <= 0x39) at = i;
   from = i + marker.length;
 }
 if (at < 0) {
