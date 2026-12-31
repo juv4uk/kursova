@@ -355,6 +355,8 @@ enum Ty {
     TY_VOID, TY_INT, TY_UINT, TY_BOOL, TY_CHAR,
     TY_INT_PTR, TY_UINT_PTR, TY_BOOL_PTR, TY_CHAR_PTR,
     TY_CONST_INT_PTR, TY_CONST_UINT_PTR, TY_CONST_BOOL_PTR, TY_CONST_CHAR_PTR,
+    TY_INT_REF, TY_UINT_REF, TY_BOOL_REF, TY_CHAR_REF,
+    TY_CONST_INT_REF, TY_CONST_UINT_REF, TY_CONST_BOOL_REF, TY_CONST_CHAR_REF,
     TY_NULLPTR
 };
 
@@ -368,6 +370,35 @@ bool is_struct_ptr(Ty t) { return t >= TY_STRUCT_PTR_BASE; }
 
 Ty struct_ptr_ty(int i);
 int struct_index(Ty t);
+// Посилання T& зберігається як адреса об'єкта й розіменовується неявно.
+bool is_reference(Ty t) {
+    return t == TY_INT_REF || t == TY_UINT_REF || t == TY_BOOL_REF || t == TY_CHAR_REF ||
+           t == TY_CONST_INT_REF || t == TY_CONST_UINT_REF ||
+           t == TY_CONST_BOOL_REF || t == TY_CONST_CHAR_REF;
+}
+
+bool is_const_reference(Ty t) {
+    return t == TY_CONST_INT_REF || t == TY_CONST_UINT_REF ||
+           t == TY_CONST_BOOL_REF || t == TY_CONST_CHAR_REF;
+}
+
+Ty ref_target(Ty t) {
+    if (t == TY_INT_REF || t == TY_CONST_INT_REF) return TY_INT;
+    if (t == TY_UINT_REF || t == TY_CONST_UINT_REF) return TY_UINT;
+    if (t == TY_BOOL_REF || t == TY_CONST_BOOL_REF) return TY_BOOL;
+    if (t == TY_CHAR_REF || t == TY_CONST_CHAR_REF) return TY_CHAR;
+    return TY_VOID;
+}
+
+Ty ref_of(Ty base, bool referent_const) {
+    if (base == TY_INT) return referent_const ? TY_CONST_INT_REF : TY_INT_REF;
+    if (base == TY_UINT) return referent_const ? TY_CONST_UINT_REF : TY_UINT_REF;
+    if (base == TY_BOOL) return referent_const ? TY_CONST_BOOL_REF : TY_BOOL_REF;
+    if (base == TY_CHAR) return referent_const ? TY_CONST_CHAR_REF : TY_CHAR_REF;
+    if (base == TY_VOID) error("посилання на void не підтримується");
+    error("такий тип у посиланні поки не підтримується");
+    return TY_VOID;
+}
 
 bool is_pointer(Ty t) {
     return t == TY_INT_PTR || t == TY_UINT_PTR || t == TY_BOOL_PTR || t == TY_CHAR_PTR ||
@@ -662,6 +693,12 @@ Ty parse_type(bool* object_const) {
         if (qualified) error("const повторюється в типі");
         qualified = true;
     }
+    if (accept("&")) {
+        if (accept("&")) error("rvalue-посилання не підтримуються");
+        if (accept("*")) error("посилання на вказівник поки не підтримується");
+        if (object_const) *object_const = qualified;
+        return ref_of(base, qualified);
+    }
     if (accept("*")) {
         if (accept("*")) error("багаторівневі вказівники поки не підтримуються");
         if (object_const) *object_const = false;
@@ -855,6 +892,7 @@ void to_bool(Ty t) {
 void convert(Ty from, Ty to) {
     if (from == TY_VOID) error("вираз типу void не має значення");
     if (is_struct(from) || is_struct(to)) error("структура за значенням поки не підтримується");
+    if (is_reference(from) || is_reference(to)) error("посилання не можна використати як значення");
     if (from == TY_NULLPTR) {
         if (is_pointer(to)) return;
         error("nullptr дозволено лише як вказівникове значення");
@@ -907,6 +945,33 @@ Ty parse_assign();
 Ty parse_member();
 bool at_assign_op(const Token& t);
 
+// Аргумент для параметра T&: адреса змінної того самого типу. Посилання
+// передається далі своєю адресою; вираз, що не є змінною, відхиляється.
+void emit_reference_arg(Ty ref) {
+    Ty target = ref_target(ref);
+    bool referent_const = is_const_reference(ref);
+    if (cur.kind != IDENT || (nxt.kind == PUNCT && same(nxt.text, "(")))
+        error("посилання прив'язується лише до змінної");
+    Local* l = find_local(cur.text);
+    if (l) {
+        Ty base = is_reference(l->ty) ? ref_target(l->ty) : l->ty;
+        if (base != target) error("несумісний тип посилання");
+        if (!referent_const && l->is_const)
+            error("не можна прив'язати звичайне посилання до const-змінної");
+        advance();
+        emit_local_address(l->index);
+        if (is_reference(l->ty)) emit_i32_load();
+        return;
+    }
+    int g = find_global(cur.text);
+    if (g < 0) error("змінну не оголошено");
+    if (globals[g].ty != target) error("несумісний тип посилання");
+    if (!referent_const && globals[g].is_const)
+        error("не можна прив'язати звичайне посилання до const-змінної");
+    advance();
+    emit_const(globals[g].address);
+}
+
 Ty parse_call(int f) {
     advance();  // ім'я
     expect("(");
@@ -915,8 +980,11 @@ Ty parse_call(int f) {
     if (!is(")")) {
         for (;;) {
             if (n == callee->nparams) error("забагато аргументів");
-            Ty t = parse_assign();
-            convert(t, callee->params[n]);
+            if (is_reference(callee->params[n])) emit_reference_arg(callee->params[n]);
+            else {
+                Ty t = parse_assign();
+                convert(t, callee->params[n]);
+            }
             ++n;
             if (!accept(",")) break;
         }
@@ -939,31 +1007,33 @@ int pointer_element_size(Ty pointer);
 
 // i++ / i-- (значення — старе) і ++i / --i (значення — нове)
 Ty inc_dec(Local* l, bool increment, bool prefix) {
+    Ty target = is_reference(l->ty) ? ref_target(l->ty) : l->ty;
     if (l->is_const) error("не можна змінювати const-змінну");
-    if (l->ty != TY_INT && l->ty != TY_CHAR && !is_pointer(l->ty))
+    if (target != TY_INT && target != TY_CHAR && !is_pointer(target))
         error("++/-- лише для int, char або типізованого вказівника");
-    int step = is_pointer(l->ty) ? pointer_element_size(l->ty) : 1;
+    int step = is_pointer(target) ? pointer_element_size(target) : 1;
     int address = alloc_temp();
     int old_value = prefix ? -1 : alloc_temp();
     int new_value = alloc_temp();
     emit_local_address(l->index);
+    if (is_reference(l->ty)) emit_i32_load();  // адреса об'єкта, на який указує посилання
     emit_local(OP_LOCAL_TEE, address);
     if (!prefix) {
         emit_local(OP_LOCAL_GET, address);
         emit_i32_load();
-        if (l->ty == TY_CHAR) emit(OP_I32_EXTEND8_S);
+        if (target == TY_CHAR) emit(OP_I32_EXTEND8_S);
         emit_local(OP_LOCAL_SET, old_value);
     }
     emit_local(OP_LOCAL_GET, address);
     emit_i32_load();
-    if (l->ty == TY_CHAR) emit(OP_I32_EXTEND8_S);
+    if (target == TY_CHAR) emit(OP_I32_EXTEND8_S);
     emit_const(step);
     emit(increment ? OP_I32_ADD : OP_I32_SUB);
-    if (l->ty == TY_CHAR) convert(TY_INT, TY_CHAR);
+    if (target == TY_CHAR) convert(TY_INT, TY_CHAR);
     emit_local(OP_LOCAL_TEE, new_value);
     emit_i32_store();
     emit_local(OP_LOCAL_GET, prefix ? new_value : old_value);
-    return l->ty;
+    return target;
 }
 
 Ty inc_dec_global(int index, bool increment, bool prefix) {
@@ -1038,6 +1108,7 @@ Ty parse_primary() {
     if (accept("static_cast")) {
         expect("<");
         Ty target = parse_type(nullptr);
+        if (is_reference(target)) error("static_cast до посилання не підтримується");
         expect(">");
         expect("(");
         Ty value = parse_assign();
@@ -1060,6 +1131,14 @@ Ty parse_primary() {
                 bool inc = is("++");
                 advance();
                 return inc_dec(l, inc, false);
+            }
+            if (is_reference(l->ty)) {
+                Ty target = ref_target(l->ty);
+                emit_local_address(l->index);
+                emit_i32_load();  // адреса об'єкта
+                emit_i32_load();  // значення за адресою
+                if (target == TY_CHAR) emit(OP_I32_EXTEND8_S);
+                return target;
             }
             emit_local_load(l->index, l->ty);
             if (is("[") && is_pointer(l->ty)) return index_read(l->ty);
@@ -1143,10 +1222,12 @@ Ty parse_unary() {
             return struct_ptr_ty(struct_index(globals[sg].ty));
         }
         if (local) {
-            Ty pointer = make_pointer_type(local->ty, local->is_const);
+            Ty base = is_reference(local->ty) ? ref_target(local->ty) : local->ty;
+            Ty pointer = make_pointer_type(base, local->is_const);
             if (pointer == TY_VOID) error("адреса такого типу поки не підтримується");
             advance();
             emit_local_address(local->index);
+            if (is_reference(local->ty)) emit_i32_load();  // &посилання — адреса його об'єкта
             return pointer;
         }
         int g = find_global(cur.text);
@@ -1515,6 +1596,39 @@ bool at_assign_op(const Token& t) {
 Ty parse_assign() {
     if (cur.kind == IDENT && at_assign_op(nxt)) {
         Local* l = find_local(cur.text);
+        if (l && is_reference(l->ty)) {
+            if (l->is_const) error("не можна змінювати const-змінну");
+            Ty target = ref_target(l->ty);
+            advance();
+            char operation[MAX_TEXT];
+            copy_str(operation, cur.text, MAX_TEXT);
+            bool plain = same(operation, "=");
+            int op = compound_op(operation, target);
+            advance();
+            int address = alloc_temp();
+            int value_temp = alloc_temp();
+            emit_local_address(l->index);
+            emit_i32_load();  // адреса об'єкта, на який указує посилання
+            emit_local(OP_LOCAL_SET, address);
+            if (!plain) {
+                if (target != TY_INT && target != TY_UINT && target != TY_CHAR)
+                    error("складене присвоєння підтримує лише int, unsigned і char");
+                emit_local(OP_LOCAL_GET, address);
+                emit_i32_load();
+                if (target == TY_CHAR) emit(OP_I32_EXTEND8_S);
+            }
+            convert(parse_assign(), plain ? target : compound_value_type(operation, target));
+            if (!plain) {
+                emit(op);
+                if (target == TY_CHAR) convert(TY_INT, TY_CHAR);
+            }
+            emit_local(OP_LOCAL_SET, value_temp);
+            emit_local(OP_LOCAL_GET, address);
+            emit_local(OP_LOCAL_GET, value_temp);
+            emit_i32_store();
+            emit_local(OP_LOCAL_GET, value_temp);
+            return target;
+        }
         if (l) {
             if (l->is_const) error("не можна змінювати const-змінну");
             advance();
@@ -1687,6 +1801,7 @@ void parse_decl() {
     bool is_const = false;
     Ty ty = parse_type(&is_const);
     if (ty == TY_VOID) error("змінна не може мати тип void");
+    if (is_reference(ty)) error("локальне посилання не підтримується: посилання лише в параметрах");
     for (;;) {
         char name[MAX_TEXT];
         expect_ident(name);
@@ -1880,6 +1995,7 @@ int declare_func(const char* name, Ty ret, int nparams, Ty* params, bool importe
 
 void parse_global_decl(Ty ty, char* first_name, bool is_const) {
     if (ty == TY_VOID) error("глобальна змінна не може мати тип void");
+    if (is_reference(ty)) error("глобальне посилання не підтримується");
     char name[MAX_TEXT];
     copy_str(name, first_name, MAX_TEXT);
     for (;;) {
@@ -2132,6 +2248,7 @@ void parse_function() {
     }
     bool ret_const = false;
     Ty ret = parse_type(&ret_const);
+    if (is_reference(ret)) error("функція не повертає посилання");
     char name[MAX_TEXT];
     expect_ident(name);
     if (!is("(")) {
@@ -2151,7 +2268,6 @@ void parse_function() {
             if (n == MAX_PARAMS) error("забагато параметрів");
             param_const[n] = false;
             params[n] = parse_type(&param_const[n]);
-            if (is("&")) error("посилання в параметрі поки не підтримується");
             if (params[n] == TY_VOID) error("параметр не може мати тип void");
             if (is_struct(params[n])) error("структура за значенням у параметрі поки не підтримується");
             pnames[n][0] = '\0';
