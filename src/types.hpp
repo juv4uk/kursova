@@ -14,7 +14,7 @@
 
 namespace kcc {
 
-enum class TypeKind { Void, Int, Bool, Nullptr, Pointer, Reference, Array, Struct };
+enum class TypeKind { Void, Int, Bool, Char, Nullptr, Pointer, Reference, Array, Struct };
 
 struct Type;
 
@@ -46,18 +46,20 @@ struct Type {
 inline const Type kVoid{TypeKind::Void, nullptr, false};
 inline const Type kInt{TypeKind::Int, nullptr, false};
 inline const Type kBool{TypeKind::Bool, nullptr, false};
+inline const Type kChar{TypeKind::Char, nullptr, false};
 inline const Type kNullptr{TypeKind::Nullptr, nullptr, false};
 
 inline bool is_void(const Type* t) { return t->kind == TypeKind::Void; }
 inline bool is_int(const Type* t) { return t->kind == TypeKind::Int; }
 inline bool is_bool(const Type* t) { return t->kind == TypeKind::Bool; }
+inline bool is_char(const Type* t) { return t->kind == TypeKind::Char; }
 inline bool is_pointer(const Type* t) { return t->kind == TypeKind::Pointer; }
 inline bool is_ref(const Type* t) { return t->kind == TypeKind::Reference; }
 inline bool is_nullptr(const Type* t) { return t->kind == TypeKind::Nullptr; }
 inline bool is_array(const Type* t) { return t->kind == TypeKind::Array; }
 inline bool is_struct(const Type* t) { return t->kind == TypeKind::Struct; }
 inline bool is_aggregate(const Type* t) { return is_array(t) || is_struct(t); }
-inline bool is_arith(const Type* t) { return is_int(t) || is_bool(t); }
+inline bool is_arith(const Type* t) { return is_int(t) || is_bool(t) || is_char(t); }
 
 // Тип найглибшого елемента: для int[2][3] — int.
 inline const Type* array_base(const Type* t) {
@@ -66,16 +68,16 @@ inline const Type* array_base(const Type* t) {
 }
 
 // Розмір у лінійній пам'яті wasm32: int і вказівник — 4 байти, bool — 1,
-// масив — елементи впритул. Вирівнювання масиву — як у його елемента.
+// char — 1 (зі знаком, як у g++ на x86), масив — елементи впритул. Вирівнювання масиву — як у його елемента.
 inline std::uint32_t size_of(const Type* t) {
     if (is_array(t)) return t->count * size_of(t->pointee);
     if (is_struct(t)) return t->record->size;
-    return is_bool(t) ? 1 : 4;
+    return is_bool(t) || is_char(t) ? 1 : 4;
 }
 inline std::uint32_t align_of(const Type* t) {
     t = array_base(t);
     if (is_struct(t)) return t->record->align;
-    return is_bool(t) ? 1 : 4;
+    return is_bool(t) || is_char(t) ? 1 : 4;
 }
 
 std::string type_name(const Type* t);

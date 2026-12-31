@@ -52,6 +52,8 @@ file(GLOB KCC_EXAMPLES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/examples/*.cpp)
 # pointers.cpp — перший у списку прикладів компілятора в браузері, бо це тема курсової
 list(REMOVE_ITEM KCC_EXAMPLES ${CMAKE_SOURCE_DIR}/examples/pointers.cpp)
 list(PREPEND KCC_EXAMPLES ${CMAKE_SOURCE_DIR}/examples/pointers.cpp)
+# ввід для getchar до прикладів: examples/<ім'я>.in
+file(GLOB KCC_INPUTS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/examples/*.in)
 # типові помилки: для сторінок і компілятора в браузері, але не для звірки з еталоном
 file(GLOB KCC_MISTAKES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/examples/mistakes/*.cpp)
 
@@ -63,7 +65,7 @@ foreach(ex ${KCC_EXAMPLES} ${KCC_MISTAKES})
   add_custom_command(OUTPUT ${page}
     COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/pages
     COMMAND kcc ${ex} --html -o ${page}
-    DEPENDS kcc ${ex}
+    DEPENDS kcc ${ex} ${KCC_INPUTS}
     COMMENT "Сторінка ${name}.html")
   list(APPEND KCC_PAGES ${page})
 endforeach()
@@ -100,7 +102,7 @@ if(KCC_BROWSER)
     set(KCC_BROWSER_HTML ${CMAKE_BINARY_DIR}/kcc.html)
     add_custom_command(OUTPUT ${KCC_BROWSER_HTML}
       COMMAND kcc --browser-page ${KCC_BROWSER_HTML} --compiler-wasm ${KCC_COMPILER_WASM} ${KCC_EXAMPLES} ${KCC_MISTAKES}
-      DEPENDS kcc ${KCC_COMPILER_WASM} ${KCC_EXAMPLES} ${KCC_MISTAKES}
+      DEPENDS kcc ${KCC_COMPILER_WASM} ${KCC_EXAMPLES} ${KCC_MISTAKES} ${KCC_INPUTS}
       COMMENT "Компілятор у браузері: kcc.html")
     add_custom_target(browser_compiler ALL DEPENDS ${KCC_BROWSER_HTML})
   else()
@@ -166,11 +168,17 @@ if(NODE_EXECUTABLE)
   if(EXISTS ${CMAKE_SOURCE_DIR}/examples/primes.cpp)
     add_test(NAME page_primes
       COMMAND ${NODE_EXECUTABLE} ${KCC_CHECK_PAGE} ${CMAKE_BINARY_DIR}/pages/primes.html "main повернула 25")
+    # приклад з вводом: сторінка бере examples/lexer.in і віддає його getchar
+    add_test(NAME page_lexer
+      COMMAND ${NODE_EXECUTABLE} ${KCC_CHECK_PAGE} ${CMAKE_BINARY_DIR}/pages/lexer.html "токенів: 67")
   endif()
   if(KCC_BROWSER AND KCC_WASM_OK)
     add_test(NAME page_browser_run
       COMMAND ${NODE_EXECUTABLE} ${KCC_CHECK_PAGE} ${KCC_BROWSER_HTML} "66\nmain повернула 7"
               "extern \"C\" void print_i32(int v);\nint main() { int s = 0; for (int i = 0; i < 4; ++i) s += i; print_i32(s * 11); return s + 1; }")
+    add_test(NAME page_browser_stdin
+      COMMAND ${NODE_EXECUTABLE} ${KCC_CHECK_PAGE} ${KCC_BROWSER_HTML} "KCC!\nmain повернула 4" --worker --stdin "kcc!"
+              "extern \"C\" int getchar();\nextern \"C\" int putchar(int c);\nint main() { int n = 0; for (int c = getchar(); c != -1; c = getchar()) { putchar(c >= 'a' && c <= 'z' ? c - 32 : c); ++n; } return n; }")
     add_test(NAME page_browser_heap
       COMMAND ${NODE_EXECUTABLE} ${KCC_CHECK_PAGE} ${KCC_BROWSER_HTML} "не звільнено 1 блоків (16 Б) — витік пам'яті"
               "int main() { int* p = new int[3]; p[0] = 1; int* q = new int(2); delete q; return p[0]; }")

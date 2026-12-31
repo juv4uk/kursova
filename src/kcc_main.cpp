@@ -77,7 +77,9 @@ int browser_page(int argc, char** argv) {
             std::cerr << "kcc: не можу прочитати " << p << "\n";
             return 1;
         }
-        ex.push_back({stem_of(p), src});
+        std::string in;
+        read_file(replace_ext(p, ".in"), in);  // необов'язковий ввід для getchar
+        ex.push_back({stem_of(p), src, in});
     }
     std::string page = kcc::make_compiler_page(compiler, ex);
     if (!write_file(out_path, page.data(), page.size())) {
@@ -126,7 +128,9 @@ int main(int argc, char** argv) {
     if (text) {
         ok = write_file(output, r.wat.data(), r.wat.size());
     } else if (html) {
-        std::string page = kcc::make_program_page(stem_of(input), source, r.wasm, r.wat);
+        std::string in;
+        read_file(replace_ext(input, ".in"), in);  // необов'язковий ввід для getchar
+        std::string page = kcc::make_program_page(stem_of(input), source, r.wasm, r.wat, in);
         ok = write_file(output, page.data(), page.size());
     } else {
         ok = write_file(output, r.wasm.data(), r.wasm.size());

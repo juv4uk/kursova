@@ -1,0 +1,8 @@
+// уривок програми мовою kcc
+int square(int x) { return x * x; }
+int main() {
+    char c = 'k';
+    const char* s = "kcc";
+    for (int i = 0; i <= 3; ++i) putchar(s[i]);
+    return square(c) / 2 != 0 && c >= 'a';
+}

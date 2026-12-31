@@ -22,8 +22,13 @@ const mod = await WebAssembly.compile(bytes);
 const out = [];
 const enc = new TextEncoder();
 const put = (s) => { for (const b of enc.encode(s)) out.push(b); };
+let input = null, inPos = 0;  // stdin читаємо лише тоді, коли програма кличе getchar
 const known = {
   putchar: (c) => { out.push(c & 255); return c; },
+  getchar: () => {
+    if (input === null) input = readFileSync(0);
+    return inPos < input.length ? input[inPos++] : -1;
+  },
   print_i32: (v) => put(String(v)),
   print_bool: (v) => put(v ? "true" : "false"),
   kcc_runtime_error: (code) => { throw new RuntimeError(RUNTIME_ERRORS[code] || "помилка " + code); },

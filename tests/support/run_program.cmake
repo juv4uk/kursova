@@ -14,9 +14,16 @@ if(NOT rc EQUAL 0)
   message(FATAL_ERROR "еталонний компілятор не зібрав ${SRC}:\n${err}")
 endif()
 
-execute_process(COMMAND ${NODE} ${RUNNER} ${WORK}/prog.wasm
+# Ввід для getchar: файл з тим самим ім'ям і розширенням .in поруч із програмою.
+string(REGEX REPLACE "\\.cpp$" ".in" input ${SRC})
+if(NOT EXISTS ${input})
+  file(WRITE ${WORK}/empty.in "")
+  set(input ${WORK}/empty.in)
+endif()
+
+execute_process(COMMAND ${NODE} ${RUNNER} ${WORK}/prog.wasm INPUT_FILE ${input}
   RESULT_VARIABLE wasm_rc OUTPUT_VARIABLE wasm_out ERROR_VARIABLE wasm_err)
-execute_process(COMMAND ${WORK}/native
+execute_process(COMMAND ${WORK}/native INPUT_FILE ${input}
   RESULT_VARIABLE native_rc OUTPUT_VARIABLE native_out)
 
 if(NOT "${wasm_rc}" STREQUAL "${native_rc}")

@@ -19,7 +19,16 @@ bool is_comparison(Tok op) {
 std::string quoted(std::string_view s) { return "'" + std::string(s) + "'"; }
 std::string tq(const Type* t) { return "'" + type_name(t) + "'"; }
 
-bool is_type_keyword(Tok k) { return k == Tok::KwInt || k == Tok::KwBool || k == Tok::KwVoid || k == Tok::KwConst; }
+bool is_type_keyword(Tok k) {
+    return k == Tok::KwInt || k == Tok::KwBool || k == Tok::KwChar || k == Tok::KwVoid || k == Tok::KwConst;
+}
+
+// Значення, як його бачить змінна типу t: bool — 0/1, char — 8 біт зі знаком.
+std::int32_t narrow(const Type* t, std::int32_t v) {
+    if (is_bool(t)) return v != 0;
+    if (is_char(t)) return static_cast<std::int8_t>(static_cast<std::uint8_t>(v & 0xff));
+    return v;
+}
 
 // Найбільший масив, який компілятор погодиться розкласти.
 constexpr std::uint64_t kMaxArrayBytes = 16u * 1024 * 1024;
@@ -168,6 +177,7 @@ const Type* Parser::parse_base_type() {
     switch (t.kind) {
         case Tok::KwInt: base = &kInt; break;
         case Tok::KwBool: base = &kBool; break;
+        case Tok::KwChar: base = &kChar; break;
         case Tok::KwVoid: base = &kVoid; break;
         case Tok::KwStruct: {  // struct S: якщо S ще не бачили, це оголошення неповної структури
             const Token& n = expect(Tok::Ident, "після struct");
@@ -252,6 +262,35 @@ const Type* Parser::parse_array_var(const Type* elem, const Token& name, std::ve
     if (is_void(elem)) error_at(name.loc, "масиву void не буває");
     bool has_init = false;
     std::uint32_t n = 0;
+    // char s[] = "abc"; char s[8] = {"abc"}; — байти рядка й нуль у кінці
+    if (is_char(types_.unqualified(elem)) && dims.size() == 1) {
+        bool eq = check(Tok::Assign);
+        std::size_t at = eq ? 1 : 0;
+        bool braced = peek(at).kind == Tok::LBrace && peek(at + 1).kind == Tok::StrLit;
+        if (peek(at).kind == Tok::StrLit || braced) {
+            SrcLoc sloc = peek(at + (braced ? 1 : 0)).loc;
+            if (eq) advance();
+            if (braced) advance();
+            std::string s = read_string_literal();
+            if (braced) expect(Tok::RBrace, "після рядка");
+            n = static_cast<std::uint32_t>(s.size() + 1);
+            if (!unsized && n > dims[0])
+                error_at(sloc, "рядок (" + std::to_string(n) + " Б з нулем у кінці) не влазить у масив на " +
+                                   std::to_string(dims[0]));
+            for (std::size_t i = 0; i < s.size(); ++i) {
+                if (!s[i]) continue;
+                IntLit* lit = node<IntLit>();
+                lit->kind = ExprKind::IntLit;
+                lit->type = &kChar;
+                lit->loc = sloc;
+                lit->value = narrow(&kChar, s[i]);
+                items.push_back(InitItem{static_cast<std::uint32_t>(i), &kChar, lit, lit->value});
+            }
+            if (unsized) dims[0] = n;
+            const Type* t = apply_dims(elem, dims, 0, name.loc);
+            return t;
+        }
+    }
     if (match(Tok::Assign) && !check(Tok::LBrace))
         error_at(peek().loc, "масив ініціалізується списком {...}; скопіювати масив присвоєнням не можна");
     if (match(Tok::LBrace)) {
@@ -315,8 +354,9 @@ std::uint32_t Parser::parse_init_list(const Type* agg, std::uint32_t base, std::
         InitItem item{offset, et, v, 0};
         if (global) {
             auto c = eval_const(v);
-            if (!c) error_at(v->loc, "глобальний масив приймає лише сталі значення (числа, true/false, nullptr)");
-            item.const_value = is_bool(et) ? (*c != 0) : *c;
+            if (!c && !(is_pointer(et) && const_address(v, item.addr_var)))
+                error_at(v->loc, "глобальний масив приймає лише сталі значення (числа, true/false, nullptr, \"рядки\")");
+            if (c) item.const_value = narrow(et, *c);
         }
         items.push_back(item);
     };
@@ -564,9 +604,11 @@ void Parser::parse_globals(const Type* base, const Type* first_type, const Token
         } else if (match(Tok::Assign)) {
             Expr* init = convert(parse_assign(), types_.unqualified(t), "у початковому значенні");
             auto c = eval_const(init);
-            if (!c) error_at(init->loc, "глобальна змінна приймає лише сталий вираз (число, true/false, nullptr)");
-            v->const_init = is_bool(t) ? (*c != 0) : *c;
-            if (t->is_const) {  // const int N = 8; — годиться для розміру масиву
+            if (!c && is_pointer(t) && const_address(init, v->init_addr)) c = 0;  // const char* s = "...";
+            if (!c)
+                error_at(init->loc, "глобальна змінна приймає лише сталий вираз (число, true/false, nullptr, \"рядок\")");
+            v->const_init = narrow(t, *c);
+            if (t->is_const && !v->init_addr) {  // const int N = 8; — годиться для розміру масиву
                 v->has_const_value = true;
                 v->const_value = v->const_init;
             }
@@ -615,6 +657,7 @@ Stmt* Parser::parse_stmt() {
         case Tok::KwBool:
         case Tok::KwVoid:
         case Tok::KwConst:
+        case Tok::KwChar:
         case Tok::KwStruct: return parse_var_decl();
         case Tok::KwIf: return parse_if();
         case Tok::KwWhile: return parse_while();
@@ -707,7 +750,7 @@ Stmt* Parser::parse_var_decl() {
         if (d->init && type->is_const && is_arith(types_.unqualified(type))) {
             if (auto c = eval_const(d->init)) {  // const int n = 8; int a[n];
                 d->var->has_const_value = true;
-                d->var->const_value = is_bool(type) ? (*c != 0) : *c;
+                d->var->const_value = narrow(type, *c);
             }
         }
         if (!syms_.declare_var(name.text, d->var))
@@ -861,6 +904,44 @@ Expr* Parser::make_cast(Expr* e, const Type* to) {
     return c;
 }
 
+std::string Parser::read_string_literal() {
+    std::string s(expect(Tok::StrLit, "(рядок)").text);
+    while (check(Tok::StrLit)) s += advance().text;  // "ab" "cd" == "abcd", як у C++
+    return s;
+}
+
+// Рядковий літерал — прихована глобальна змінна const char[N+1] з нулем у кінці.
+// Однакові рядки ділять одну копію. Як і масив, у виразі стає const char*.
+Expr* Parser::string_literal(const Token& first) {
+    std::string s(first.text);
+    while (check(Tok::StrLit)) s += advance().text;
+    auto it = strings_.find(s);
+    if (it != strings_.end()) return make_var_ref(it->second, first.loc);
+    LocalVar* v = arena_.make<LocalVar>();
+    v->type = types_.array_of(types_.with_const(&kChar, true), static_cast<std::uint32_t>(s.size() + 1));
+    v->loc = first.loc;
+    v->is_global = true;
+    v->addressed = true;
+    std::vector<InitItem> items;
+    for (std::size_t i = 0; i < s.size(); ++i)
+        if (s[i]) items.push_back(InitItem{static_cast<std::uint32_t>(i), &kChar, nullptr, narrow(&kChar, s[i])});
+    v->global_items = arena_.copy_array(items);
+    globals_.push_back(v);
+    strings_.emplace(arena_.copy_string(s), v);
+    return make_var_ref(v, first.loc);
+}
+
+// Сталу адресу знає лише генератор (де лягли глобальні), тож парсер лише
+// запам'ятовує, адресу якої глобальної змінної треба покласти.
+bool Parser::const_address(const Expr* e, const LocalVar*& var) const {
+    while (e->kind == ExprKind::Cast) e = static_cast<const Cast*>(e)->operand;
+    if (e->kind != ExprKind::AddrOf) return false;
+    const Expr* op = static_cast<const AddrOf*>(e)->operand;
+    if (op->kind != ExprKind::Var || !static_cast<const VarRef*>(op)->var->is_global) return false;
+    var = static_cast<const VarRef*>(op)->var;
+    return true;
+}
+
 // Масив у виразі стає вказівником на свій перший елемент (крім sizeof і &).
 Expr* Parser::decay(Expr* e) {
     if (!is_array(e->type)) return e;
@@ -887,7 +968,7 @@ Expr* Parser::convert(Expr* e, const Type* to, const char* where) {
         if (is_arith(from) || is_pointer(from) || is_nullptr(from)) return e;  // codegen дасть 0/1
         return bad();
     }
-    if (is_int(to)) {
+    if (is_int(to) || is_char(to)) {  // у char значення обрізає генератор (8 біт зі знаком)
         if (is_arith(from)) return e;
         return bad();
     }
@@ -1257,7 +1338,8 @@ Expr* Parser::parse_unary_operand() {
             Expr* target = parse_unary();
             require_modifiable(target, tok_name(t.kind));
             const Type* tt = types_.unqualified(target->type);
-            if (!is_int(tt) && !is_pointer(tt)) error_at(t.loc, "++/-- лише для int і вказівників (для bool заборонено з C++17)");
+            if (!is_int(tt) && !is_char(tt) && !is_pointer(tt))
+                error_at(t.loc, "++/-- лише для int, char і вказівників (для bool заборонено з C++17)");
             IncDec* e = node<IncDec>();
             e->kind = ExprKind::IncDec;
             e->type = tt;
@@ -1338,7 +1420,8 @@ Expr* Parser::parse_postfix() {
             const Token& t = advance();
             require_modifiable(e, tok_name(t.kind));
             const Type* tt = types_.unqualified(e->type);
-            if (!is_int(tt) && !is_pointer(tt)) error_at(t.loc, "++/-- лише для int і вказівників (для bool заборонено з C++17)");
+            if (!is_int(tt) && !is_char(tt) && !is_pointer(tt))
+                error_at(t.loc, "++/-- лише для int, char і вказівників (для bool заборонено з C++17)");
             IncDec* x = node<IncDec>();
             x->kind = ExprKind::IncDec;
             x->type = tt;
@@ -1423,6 +1506,15 @@ Expr* Parser::parse_primary() {
             e->value = static_cast<std::int32_t>(t.value);
             return e;
         }
+        case Tok::CharLit: {
+            IntLit* e = node<IntLit>();
+            e->kind = ExprKind::IntLit;
+            e->type = &kChar;
+            e->loc = t.loc;
+            e->value = static_cast<std::int32_t>(t.value);
+            return e;
+        }
+        case Tok::StrLit: return string_literal(t);
         case Tok::KwTrue:
         case Tok::KwFalse: {
             BoolLit* e = node<BoolLit>();

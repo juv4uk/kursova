@@ -13,11 +13,13 @@ namespace kcc {
 struct Example {
     std::string name;
     std::string source;
+    std::string input;  // що програма прочитає через getchar (з файлу поруч: name.in)
 };
 
 // Сторінка з однією вже скомпільованою програмою.
 std::string make_program_page(std::string_view name, std::string_view source,
-                              const std::vector<std::uint8_t>& program_wasm, std::string_view wat);
+                              const std::vector<std::uint8_t>& program_wasm, std::string_view wat,
+                              std::string_view input = {});
 
 // Сторінка з самим компілятором усередині (kcc, зібраний у wasm32):
 // пишеш програму на телефоні, компілюєш і запускаєш там же.

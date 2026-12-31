@@ -15,6 +15,7 @@ namespace kcc {
 
 struct FuncDecl;
 struct Expr;
+struct LocalVar;
 
 // Тіньовий стек програми (локальні масиви й змінні з узятою адресою).
 inline constexpr std::uint32_t kShadowStackSize = 64 * 1024;
@@ -26,6 +27,7 @@ struct InitItem {
     const Type* type;
     Expr* value;               // для локального масиву
     std::int32_t const_value;  // для глобального: значення вже пораховане
+    const LocalVar* addr_var = nullptr;  // глобальний: адреса цієї змінної + const_value
 };
 
 // Змінна: локальна, параметр або глобальна. Де вона житиме, вирішує генератор:
@@ -39,6 +41,7 @@ struct LocalVar {
     bool is_param = false;
     std::uint32_t param_index = 0;
     std::int32_t const_init = 0;  // початкове значення глобальної змінної
+    const LocalVar* init_addr = nullptr;  // або адреса іншої глобальної + const_init ("рядок")
     Span<InitItem> global_items;  // початкові елементи глобального масиву
     bool has_const_value = false; // const int N = 10; — N годиться для розміру масиву
     std::int32_t const_value = 0;

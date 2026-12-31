@@ -17,11 +17,12 @@ enum class Tok {
     End,
     Ident,
     IntLit,
+    CharLit,
     StrLit,
     // ключові слова
     KwInt, KwBool, KwVoid, KwTrue, KwFalse, KwIf, KwElse, KwWhile, KwFor,
     KwReturn, KwBreak, KwContinue, KwExtern,
-    KwConst, KwNullptr, KwNew, KwDelete, KwSizeof, KwReinterpretCast, KwStruct,
+    KwConst, KwNullptr, KwNew, KwDelete, KwSizeof, KwReinterpretCast, KwStruct, KwChar,
     // розділювачі
     LParen, RParen, LBrace, RBrace, LBracket, RBracket, Semi, Comma, Question, Colon, Dot, Arrow,
     // оператори

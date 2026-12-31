@@ -15,6 +15,13 @@ if (wi >= 0) {
   workerLimit = args[wi + 1] && /^\d+$/.test(args[wi + 1]) ? args[wi + 1] : "";
   args.splice(wi, workerLimit ? 2 : 1);
 }
+// --stdin ТЕКСТ: що покласти в поле вводу перед запуском (для getchar).
+const si = args.indexOf("--stdin");
+let stdinText = null;
+if (si >= 0) {
+  stdinText = args[si + 1];
+  args.splice(si, 2);
+}
 const [pagePath, expected, editSource] = args;
 const html = readFileSync(pagePath, "utf8");
 
@@ -65,6 +72,7 @@ if (editSource === undefined) {
   await wait();  // сторінка з однією програмою запускає її сама
 } else {
   el("source").value = editSource;
+  if (stdinText !== null) el("stdin").value = stdinText;
   go.onclick();
   await new Promise(r => setTimeout(r, 0));
   await wait();

@@ -4,6 +4,7 @@
 #pragma once
 
 #include <optional>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -97,6 +98,9 @@ private:
     Expr* make_addr_of(Expr* lvalue, SrcLoc loc);
     Expr* make_cast(Expr* e, const Type* to);
     Expr* decay(Expr* e);
+    Expr* string_literal(const Token& first);  // "..." "..." -> прихований глобальний const char[N]
+    std::string read_string_literal();         // поспіль ідучі "..." "..." як один рядок
+    bool const_address(const Expr* e, const LocalVar*& var) const;  // &глобальна або "рядок"
     Expr* convert(Expr* e, const Type* to, const char* where);
     Expr* bind_reference(Expr* e, const Type* ref_type, const char* where);
     bool is_lvalue(const Expr* e) const;
@@ -122,6 +126,7 @@ private:
     std::vector<LocalVar*> current_locals_;
     std::vector<LocalVar*> globals_;
     std::unordered_map<std::string_view, StructInfo*> structs_;
+    std::unordered_map<std::string_view, LocalVar*> strings_;  // однакові рядки — одна копія
     int loop_depth_ = 0;
 };
 

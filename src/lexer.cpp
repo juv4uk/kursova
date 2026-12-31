@@ -11,6 +11,8 @@ const char* tok_name(Tok t) {
         case Tok::Ident: return "ім'я";
         case Tok::IntLit: return "число";
         case Tok::StrLit: return "рядок";
+        case Tok::CharLit: return "символ";
+        case Tok::KwChar: return "'char'";
         case Tok::KwInt: return "'int'";
         case Tok::KwBool: return "'bool'";
         case Tok::KwVoid: return "'void'";
@@ -158,7 +160,7 @@ Token Lexer::next() {
             {"return", Tok::KwReturn}, {"break", Tok::KwBreak},   {"continue", Tok::KwContinue},
             {"extern", Tok::KwExtern},   {"const", Tok::KwConst},   {"nullptr", Tok::KwNullptr},
             {"new", Tok::KwNew},         {"delete", Tok::KwDelete}, {"sizeof", Tok::KwSizeof},
-            {"reinterpret_cast", Tok::KwReinterpretCast}, {"struct", Tok::KwStruct},
+            {"reinterpret_cast", Tok::KwReinterpretCast}, {"struct", Tok::KwStruct}, {"char", Tok::KwChar},
         };
         auto it = keywords.find(word);
         if (it != keywords.end()) {
@@ -183,15 +185,17 @@ Token Lexer::next() {
         return t;
     }
 
-    if (c == '\'') {  // символьний літерал: лише ASCII, тип — int (у C++ це char)
+    if (c == '\'') {  // символьний літерал: лише ASCII, тип — char
         char ch = advance();
         if (ch == '\\') {
             char e = advance();
             switch (e) {
                 case 'n': ch = '\n'; break;
                 case 't': ch = '\t'; break;
+                case 'r': ch = '\r'; break;
                 case '\\': ch = '\\'; break;
                 case '\'': ch = '\''; break;
+                case '"': ch = '"'; break;
                 case '0': ch = '\0'; break;
                 default: error(std::string("невідома послідовність \\") + e);
             }
@@ -199,7 +203,7 @@ Token Lexer::next() {
             error("символьний літерал має бути одним ASCII-символом");
         }
         if (!match('\'')) error("незакритий символьний літерал");
-        t.kind = Tok::IntLit;
+        t.kind = Tok::CharLit;
         t.value = ch;
         return t;
     }
@@ -214,8 +218,10 @@ Token Lexer::next() {
                 switch (e) {
                     case 'n': ch = '\n'; break;
                     case 't': ch = '\t'; break;
+                    case 'r': ch = '\r'; break;
                     case '\\': ch = '\\'; break;
                     case '"': ch = '"'; break;
+                    case '\'': ch = '\''; break;
                     case '0': ch = '\0'; break;
                     default: error(std::string("невідома послідовність \\") + e);
                 }

@@ -18,6 +18,7 @@ std::string type_name(const Type* t) {
         case TypeKind::Void: return t->is_const ? "const void" : "void";
         case TypeKind::Int: return t->is_const ? "const int" : "int";
         case TypeKind::Bool: return t->is_const ? "const bool" : "bool";
+        case TypeKind::Char: return t->is_const ? "const char" : "char";
         case TypeKind::Nullptr: return "std::nullptr_t";
         case TypeKind::Pointer:
             if (is_array(t->pointee))  // int (*)[3]
@@ -37,6 +38,7 @@ const Type* TypeTable::get(TypeKind kind, const Type* pointee, bool is_const, st
             case TypeKind::Void: return &kVoid;
             case TypeKind::Int: return &kInt;
             case TypeKind::Bool: return &kBool;
+            case TypeKind::Char: return &kChar;
             case TypeKind::Nullptr: return &kNullptr;
             default: break;
         }

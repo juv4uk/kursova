@@ -47,6 +47,7 @@ enum : std::uint8_t {
     OP_GLOBAL_GET = 0x23,
     OP_GLOBAL_SET = 0x24,
     OP_I32_LOAD = 0x28,
+    OP_I32_LOAD8_S = 0x2c,
     OP_I32_LOAD8_U = 0x2d,
     OP_I32_STORE = 0x36,
     OP_I32_STORE8 = 0x3a,
@@ -69,6 +70,8 @@ enum : std::uint8_t {
     OP_I32_MUL = 0x6c,
     OP_I32_DIV_S = 0x6d,
     OP_I32_REM_S = 0x6f,
+    OP_I32_SHL = 0x74,
+    OP_I32_SHR_S = 0x75,
 };
 constexpr std::uint8_t kI32 = 0x7f;
 constexpr std::uint8_t kEmptyBlock = 0x40;
@@ -139,6 +142,8 @@ const char* op_text(std::uint8_t op) {
         case OP_I32_MUL: return "i32.mul";
         case OP_I32_DIV_S: return "i32.div_s";
         case OP_I32_REM_S: return "i32.rem_s";
+        case OP_I32_SHL: return "i32.shl";
+        case OP_I32_SHR_S: return "i32.shr_s";
         case OP_I32_EQZ: return "i32.eqz";
         case OP_DROP: return "drop";
         case OP_RETURN: return "return";
@@ -425,11 +430,12 @@ private:
         put_u32(code, align_log2);
         put_u32(code, offset);
         const char* n = o == OP_I32_LOAD ? "i32.load" : o == OP_I32_LOAD8_U ? "i32.load8_u"
-                      : o == OP_I32_STORE ? "i32.store" : "i32.store8";
+                      : o == OP_I32_LOAD8_S ? "i32.load8_s" : o == OP_I32_STORE ? "i32.store" : "i32.store8";
         line(std::string(n) + (offset ? " offset=" + std::to_string(offset) : ""));
     }
     void load(const Type* t, std::uint32_t offset = 0) {
-        if (storage_size(t) == 1) mem_op(OP_I32_LOAD8_U, 0, offset);
+        if (is_char(t)) mem_op(OP_I32_LOAD8_S, 0, offset);  // char зі знаком
+        else if (storage_size(t) == 1) mem_op(OP_I32_LOAD8_U, 0, offset);
         else mem_op(OP_I32_LOAD, 2, offset);
     }
     void store(const Type* t, std::uint32_t offset = 0) {
@@ -552,6 +558,15 @@ private:
             const_i32(0);
             op(OP_I32_NE);
         }
+        if (is_char(target) && !is_char(e->type)) narrow_char();
+    }
+
+    // Значення на стеку -> 8 біт зі знаком, як у char: (v << 24) >> 24.
+    void narrow_char() {
+        const_i32(24);
+        op(OP_I32_SHL);
+        const_i32(24);
+        op(OP_I32_SHR_S);
     }
 
     void scale(const Type* pointer_type) {
@@ -729,6 +744,7 @@ private:
             const_i32(0);
             op(OP_I32_NE);
         }
+        if (is_char(target)) narrow_char();
     }
 
     void gen_assign(const Assign* a) {
@@ -772,6 +788,7 @@ private:
             local_op(OP_LOCAL_GET, idx);
             const_i32(step);
             op(arith);
+            if (is_char(tt)) narrow_char();
             local_op(x->prefix ? OP_LOCAL_TEE : OP_LOCAL_SET, idx);
             return;
         }
@@ -783,6 +800,7 @@ private:
         local_op(OP_LOCAL_TEE, told);
         const_i32(step);
         op(arith);
+        if (is_char(tt)) narrow_char();
         local_op(OP_LOCAL_TEE, tnew);
         store(tt);
         local_op(OP_LOCAL_GET, x->prefix ? tnew : told);
@@ -999,9 +1017,15 @@ MemoryLayout lay_out_memory(const Program& program) {
     for (const LocalVar* g : program.globals) {
         std::uint32_t at = m.global_addr[g] - kGlobalsStart;
         if (is_aggregate(g->type)) {
-            for (const InitItem& item : g->global_items) put(at + item.offset, size_of(item.type), item.const_value);
+            for (const InitItem& item : g->global_items) {
+                std::int32_t v = item.const_value;
+                if (item.addr_var) v += static_cast<std::int32_t>(m.global_addr.at(item.addr_var));
+                put(at + item.offset, size_of(item.type), v);
+            }
         } else {
-            put(at, storage_size(g->type), g->const_init);
+            std::int32_t v = g->const_init;
+            if (g->init_addr) v += static_cast<std::int32_t>(m.global_addr.at(g->init_addr));
+            put(at, storage_size(g->type), v);
         }
     }
     m.stack_limit = m.globals_end;

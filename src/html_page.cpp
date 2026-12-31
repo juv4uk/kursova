@@ -72,6 +72,7 @@ const char* kPageHead = R"HTML(<!DOCTYPE html>
   .card h2 { font-size: .8rem; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin: 0 0 6px; }
   textarea, pre { width: 100%; font: 14px/1.4 ui-monospace, Menlo, Consolas, monospace; color: var(--fg); background: transparent; margin: 0; white-space: pre; overflow-x: auto; }
   textarea { min-height: 260px; border: none; resize: vertical; tab-size: 4; outline: none; }
+  textarea.small { min-height: 60px; }
   .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
   button, select { font: inherit; padding: 10px 14px; border-radius: 8px; border: 1px solid var(--line); background: var(--card); color: var(--fg); }
   button.primary { background: var(--acc); border-color: var(--acc); color: var(--bg); font-weight: 600; flex: 1; }
@@ -90,6 +91,10 @@ const char* kPageHead = R"HTML(<!DOCTYPE html>
     <div class="row" id="examples-row" hidden><select id="examples"></select></div>
     <textarea id="source" spellcheck="false" autocapitalize="off" autocomplete="off" hidden></textarea>
     <pre id="source-view" hidden></pre>
+  </div>
+  <div class="card">
+    <h2>Ввід програми (getchar)</h2>
+    <textarea id="stdin" class="small" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
   </div>
   <div class="row"><button class="primary" id="go">Запустити</button></div>
   <div class="card">
@@ -131,8 +136,8 @@ const OUTPUT_LIMIT = 1 << 20;
 
 // Виконати модуль. Працює і в головному потоці, і у Worker-і, тому все
 // потрібне отримує аргументами. Функції, які програма може оголосити як
-// extern "C" і викликати: putchar, print_i32, print_bool.
-async function executeWasm(bytes, RUNTIME_ERRORS, OUTPUT_LIMIT, onOutput) {
+// extern "C" і викликати: putchar, getchar, print_i32, print_bool.
+async function executeWasm(bytes, input, RUNTIME_ERRORS, OUTPUT_LIMIT, onOutput) {
   const mod = await WebAssembly.compile(bytes);
   let buf = [], total = 0;
   const flush = () => { if (buf.length) { onOutput(new Uint8Array(buf)); buf = []; } };
@@ -143,8 +148,10 @@ async function executeWasm(bytes, RUNTIME_ERRORS, OUTPUT_LIMIT, onOutput) {
   };
   const enc = new TextEncoder();
   const put = (s) => { for (const b of enc.encode(s)) push(b); };
+  let inPos = 0;
   const known = {
     putchar: (c) => { push(c & 255); return c; },
+    getchar: () => (inPos < input.length ? input[inPos++] : -1),
     print_i32: (v) => put(String(v)),
     print_bool: (v) => put(v ? "true" : "false"),
     kcc_runtime_error: (code) => { throw new Error(RUNTIME_ERRORS[code] || "помилка " + code); },
@@ -168,12 +175,12 @@ async function executeWasm(bytes, RUNTIME_ERRORS, OUTPUT_LIMIT, onOutput) {
 // Програма йде в окремому потоці: якщо вона зависне, сторінка живе, а потік
 // зупиняється через TIME_LIMIT_MS. Немає Worker-а — запускаємо тут, тоді від
 // вічного циклу береже «паливо» в самому модулі.
-function runInWorker(bytes) {
+function runInWorker(bytes, input) {
   return new Promise((resolve, reject) => {
     const src = "postMessage({ready:true});" +
       "const RUNTIME_ERRORS=" + JSON.stringify(RUNTIME_ERRORS) + ";const OUTPUT_LIMIT=" + OUTPUT_LIMIT + ";" +
       executeWasm.toString() +
-      ";onmessage=async(e)=>{try{const r=await executeWasm(e.data,RUNTIME_ERRORS,OUTPUT_LIMIT,(c)=>postMessage({out:c}));" +
+      ";onmessage=async(e)=>{try{const r=await executeWasm(e.data.bytes,e.data.input,RUNTIME_ERRORS,OUTPUT_LIMIT,(c)=>postMessage({out:c}));" +
       "postMessage({done:r});}catch(err){postMessage({fail:String((err&&err.message)||err)});}};";
     let worker;
     try {
@@ -188,7 +195,7 @@ function runInWorker(bytes) {
       if (m.ready) {
         clearTimeout(startTimer);
         timer = setTimeout(() => finish({ ret: null, trap: null, timeout: true }), TIME_LIMIT_MS);
-        worker.postMessage(bytes);
+        worker.postMessage({ bytes, input });
       } else if (m.out) {
         chunks.push(m.out);
       } else if (m.fail) {
@@ -206,12 +213,13 @@ function runInWorker(bytes) {
 }
 
 async function runProgram(bytes) {
+  const input = new TextEncoder().encode($("stdin").value || "");
   let r;
   try {
-    r = await runInWorker(bytes);
+    r = await runInWorker(bytes, input);
   } catch (e) {
     const chunks = [];
-    r = await executeWasm(bytes, RUNTIME_ERRORS, OUTPUT_LIMIT, (c) => chunks.push(c));
+    r = await executeWasm(bytes, input, RUNTIME_ERRORS, OUTPUT_LIMIT, (c) => chunks.push(c));
     r.chunks = chunks;
   }
   const size = r.chunks.reduce((n, c) => n + c.length, 0);
@@ -325,8 +333,13 @@ function init() {
     if (ex.length) {
       $("examples-row").hidden = false;
       ex.forEach((e, i) => { const o = document.createElement("option"); o.value = i; o.textContent = e.name; $("examples").appendChild(o); });
-      $("examples").onchange = () => { $("source").value = ex[$("examples").value].source; };
+      $("examples").onchange = () => {
+        const e = ex[$("examples").value];
+        $("source").value = e.source;
+        $("stdin").value = e.input || "";
+      };
       $("source").value = ex[0].source;
+      $("stdin").value = ex[0].input || "";
     }
     $("source").addEventListener("keydown", (e) => {
       if (e.key === "Tab") { e.preventDefault(); document.execCommand("insertText", false, "    "); }
@@ -336,6 +349,7 @@ function init() {
     $("source-view").hidden = false;
     $("source-view").textContent = DATA.source;
     $("wat").textContent = DATA.wat || "";
+    $("stdin").value = DATA.input || "";
   }
   $("go").onclick = go;
   if (!DATA.compiler) go();
@@ -349,9 +363,11 @@ init();
 }  // namespace
 
 std::string make_program_page(std::string_view name, std::string_view source,
-                              const std::vector<std::uint8_t>& program_wasm, std::string_view wat) {
+                              const std::vector<std::uint8_t>& program_wasm, std::string_view wat,
+                              std::string_view input) {
     std::string data = "{\"name\":" + json_str(name) + ",\"source\":" + json_str(source) +
-                       ",\"program\":\"" + base64(program_wasm) + "\",\"wat\":" + json_str(wat) + "}";
+                       ",\"program\":\"" + base64(program_wasm) + "\",\"wat\":" + json_str(wat) +
+                       ",\"input\":" + json_str(input) + "}";
     return std::string(kPageHead) + data + kPageTail;
 }
 
@@ -360,7 +376,8 @@ std::string make_compiler_page(const std::vector<std::uint8_t>& compiler_wasm,
     std::string data = "{\"compiler\":\"" + base64(compiler_wasm) + "\",\"examples\":[";
     for (std::size_t i = 0; i < examples.size(); ++i) {
         if (i) data += ',';
-        data += "{\"name\":" + json_str(examples[i].name) + ",\"source\":" + json_str(examples[i].source) + "}";
+        data += "{\"name\":" + json_str(examples[i].name) + ",\"source\":" + json_str(examples[i].source) +
+                ",\"input\":" + json_str(examples[i].input) + "}";
     }
     data += "]}";
     return std::string(kPageHead) + data + kPageTail;
