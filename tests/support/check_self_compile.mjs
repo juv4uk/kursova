@@ -138,7 +138,8 @@ if (stage1Tests && existsSync(stage1Tests)) {
     const input = readFileSync(join(stage1Tests, name));
     const a = compileWith(stage1, input);
     const b = compileWith(stage2, input);
-    if (name.startsWith("error_")) {
+    const runtimeError = /^\\/\\/\\s*stage1-runtime-error:/m.test(input.toString("utf8"));
+    if (name.startsWith("error_") && !runtimeError) {
       if (a.status === 0 || b.status === 0 || !a.out.equals(b.out)) {
         console.error(`FAIL: ${name}: Stage 1 (код ${a.status}) і Stage 2 (код ${b.status}) розійшлися`);
         cleanup();
