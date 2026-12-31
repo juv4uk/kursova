@@ -240,7 +240,7 @@ jobs:
 
           Коміт: $GITHUB_SHA
 
-          У вкладеннях — виконувана програма й компілятор для Linux (GCC, Clang), Windows (MSVC), самодостатня HTML-сторінка kcc та kcc-stage1.wasm. Stage 1 скомпільовано stage 0; його вихід перевірено на збіг зі stage 0 для прикладу hello."
+          У вкладеннях — виконувана програма й компілятор для Linux (GCC, Clang), Windows (MSVC), самодостатня HTML-сторінка kcc, kcc-stage1.wasm і SHA256SUMS. Stage 1 скомпільовано Stage 0; його вихід перевірено на збіг зі Stage 0 для прикладу hello. Stage 1 підтримує типізовані int*, bool*, char*, nullptr, адресу глобального int/bool/char через & та читання через *. Запис через *, адреси локальних змінних і new/delete ще не реалізовані."
           # GITHUB_TOKEN не може створити реліз для старого commit, якщо main уже змінив workflow.
           # Застарілий прогін пропускаємо; актуальний main отримає власну чернетку.
           current_main="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')"
