@@ -2165,6 +2165,27 @@ void parse_expr_stmt() {
         int g = -1;
         if (!l) g = find_global(cur.text);
         Ty pointer = l ? l->ty : (g >= 0 ? globals[g].ty : TY_VOID);
+        if (is_array(pointer) && is_struct(array_elem(pointer))) {
+            advance();
+            if (l) emit_local_address(l->index); else emit_const(globals[g].address);
+            bool base_const = l ? l->is_const : globals[g].is_const;
+            Ty result = array_index_expr(pointer, base_const);
+            if (result != TY_VOID) emit(OP_DROP);
+            return;
+        }
+        if (is_struct_ptr(pointer)) {
+            advance();
+            if (l) emit_local_load(l->index, l->ty); else emit_global_get(g);
+            int address = index_address(pointer);
+            emit_local(OP_LOCAL_GET, address);
+            Ty elem = struct_ty(struct_index(pointer));
+            if (is(".") || is("->")) {
+                Ty result = parse_member_from_address(elem, false);
+                if (result != TY_VOID) emit(OP_DROP);
+                return;
+            }
+            error("індексований елемент-структуру треба використовувати через поле");
+        }
         if (is_array(pointer) && !is_struct(array_elem(pointer))) {
             Ty elem = array_elem(pointer);
             if (is_array(elem) || is_struct(elem))
