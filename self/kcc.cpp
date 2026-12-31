@@ -318,7 +318,7 @@ void expect_ident(char* out) {
 
 // ------------------------------------------------------------ типи й символи
 
-enum Ty { TY_VOID, TY_INT, TY_BOOL, TY_CHAR };
+enum Ty { TY_VOID, TY_INT, TY_BOOL, TY_CHAR, TY_PTR };
 
 const int MAX_PARAMS = 16;
 
@@ -429,12 +429,20 @@ void close_scope() {
 bool at_type() { return is("int") || is("bool") || is("char") || is("void"); }
 
 Ty parse_type() {
-    if (accept("int")) return TY_INT;
-    if (accept("bool")) return TY_BOOL;
-    if (accept("char")) return TY_CHAR;
-    if (accept("void")) return TY_VOID;
-    error("очікувався тип");
-    return TY_VOID;
+    Ty base;
+    if (accept("int")) base = TY_INT;
+    else if (accept("bool")) base = TY_BOOL;
+    else if (accept("char")) base = TY_CHAR;
+    else if (accept("void")) base = TY_VOID;
+    else {
+        error("очікувався тип");
+        return TY_VOID;
+    }
+    if (accept("*")) {
+        while (accept("*")) {}
+        return TY_PTR;
+    }
+    return base;
 }
 
 // ------------------------------------------------------------ код wasm
@@ -511,7 +519,7 @@ void emit_br(int op, int label) {
 // Значення на стеку -> bool (0/1), якщо воно ще не bool.
 void to_bool(Ty t) {
     if (t == TY_VOID) error("вираз типу void не має значення");
-    if (t == TY_INT) {
+    if (t == TY_INT || t == TY_PTR) {
         emit_const(0);
         emit(OP_I32_NE);
     }
@@ -519,6 +527,11 @@ void to_bool(Ty t) {
 
 void convert(Ty from, Ty to) {
     if (from == TY_VOID) error("вираз типу void не має значення");
+    if (from == TY_PTR || to == TY_PTR) {
+        if (from != TY_PTR || to != TY_PTR)
+            error("вказівник не можна використовувати як число");
+        return;
+    }
     if (to == TY_BOOL) to_bool(from);
     else if (to == TY_CHAR) emit(OP_I32_EXTEND8_S);
 }
@@ -603,6 +616,10 @@ Ty parse_primary() {
     if (accept("false")) {
         emit_const(0);
         return TY_BOOL;
+    }
+    if (accept("nullptr")) {
+        emit_const(0);
+        return TY_PTR;
     }
     if (accept("(")) {
         Ty t = parse_assign();
@@ -725,8 +742,14 @@ Ty parse_eq() {
     while (is("==") || is("!=")) {
         int op = is("==") ? OP_I32_EQ : OP_I32_NE;
         advance();
-        convert(t, TY_INT);
-        convert(parse_rel(), TY_INT);
+        Ty right = parse_rel();
+        if (t == TY_PTR || right == TY_PTR) {
+            if (t != TY_PTR || right != TY_PTR)
+                error("вказівники можна порівнювати лише з nullptr або іншим вказівником");
+        } else {
+            convert(t, TY_INT);
+            convert(right, TY_INT);
+        }
         emit(op);
         t = TY_BOOL;
     }
@@ -1003,18 +1026,23 @@ void parse_global_decl(Ty ty, char* first_name) {
         if (nglobals == MAX_GLOBALS) error("забагато глобальних змінних");
         int initial = 0;
         if (accept("=")) {
-            bool negative = accept("-");
-            if (cur.kind == NUMBER || cur.kind == CHAR) {
-                initial = cur.value;
-                advance();
-            } else if (accept("true")) {
-                initial = 1;
-            } else if (accept("false")) {
-                initial = 0;
+            if (ty == TY_PTR) {
+                if (!accept("nullptr"))
+                    error("початкове значення вказівника має бути nullptr");
             } else {
-                error("початкове значення глобальної змінної має бути сталим");
+                bool negative = accept("-");
+                if (cur.kind == NUMBER || cur.kind == CHAR) {
+                    initial = cur.value;
+                    advance();
+                } else if (accept("true")) {
+                    initial = 1;
+                } else if (accept("false")) {
+                    initial = 0;
+                } else {
+                    error("початкове значення глобальної змінної має бути сталим");
+                }
+                if (negative) initial = -initial;
             }
-            if (negative) initial = -initial;
         }
         if (ty == TY_BOOL) initial = initial != 0;
         if (ty == TY_CHAR) {
