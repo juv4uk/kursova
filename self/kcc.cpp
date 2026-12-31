@@ -537,8 +537,10 @@ void convert(Ty from, Ty to) {
         error("nullptr дозволено лише як вказівникове значення");
     }
     if (is_pointer(from) || is_pointer(to)) {
-        if (from != to) error("несумісні типи вказівників");
-        return;
+        if (from == to) return;
+        if (is_pointer(from) && !is_pointer(to))
+            error("вказівник не можна використовувати як число");
+        error("несумісні типи вказівників");
     }
     if (to == TY_BOOL) to_bool(from);
     else if (to == TY_CHAR) emit(OP_I32_EXTEND8_S);
