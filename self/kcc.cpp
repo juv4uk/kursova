@@ -5,8 +5,9 @@
 //
 // За Віртом: один прохід. Парсер одразу пише код wasm, дерева розбору немає.
 // Зараз мова stage 1 — int, bool, char, типізовані вказівники й void;
-// глобальні значення в лінійній пам'яті; адреса глобального скаляра через &
-// та читання через *. Запис через * і динамічна пам'ять ще не підтримані.
+// локальні кадри та глобальні скаляри в лінійній пам'яті; адреса локального
+// чи глобального скаляра через &, читання й запис через *. Динамічна купа
+// та арифметика вказівників ще не підтримані.
 // Ця сама програма — правильний C++, тож g++ теж її збирає: так перевіряємо,
 // що stage 1 у wasm і в рідній збірці дає ті самі байти.
 extern "C" int getchar();
@@ -360,6 +361,7 @@ const int MAX_FUNCS = 256;
 const int MAX_TYPES = 64;
 const int MAX_LOCALS = 256;
 const int MAX_GLOBALS = 256;
+const int STACK_MIN_ADDRESS = 4 + MAX_GLOBALS * 4;
 const int MAX_LOOPS = 32;
 
 Func funcs[MAX_FUNCS];
@@ -372,8 +374,13 @@ int ntypes = 0;
 
 Local locals[MAX_LOCALS];
 int nlocals = 0;
-int next_index = 0;  // наступний номер локалі wasm
+int next_index = 0;  // кількість слотів кадру для параметрів і змінних
 int scope_depth = 0;
+const int MAX_WASM_TEMPS = 1024;
+int wasm_temp_base = 0;
+int wasm_temp_count = 0;
+int frame_base_local = 0;
+int function_return_label = 0;
 
 // Мітки break/continue як абсолютна глибина блоку; br бере відносну.
 int brk_label[MAX_LOOPS];
@@ -423,6 +430,11 @@ Local* add_local(const char* name, Ty ty) {
     return l;
 }
 
+int alloc_temp() {
+    if (wasm_temp_count == MAX_WASM_TEMPS) error("забагато тимчасових значень");
+    return wasm_temp_base + wasm_temp_count++;
+}
+
 void open_scope() { scope_depth++; }
 
 void close_scope() {
@@ -469,6 +481,8 @@ enum Op {
     OP_LOCAL_GET = 0x20,
     OP_LOCAL_SET = 0x21,
     OP_LOCAL_TEE = 0x22,
+    OP_GLOBAL_GET = 0x23,
+    OP_GLOBAL_SET = 0x24,
     OP_I32_LOAD = 0x28,
     OP_I32_STORE = 0x36,
     OP_I32_CONST = 0x41,
@@ -512,6 +526,30 @@ void emit_i32_store() {
     emit(OP_I32_STORE);
     buf_uleb(*code, 2u);
     buf_uleb(*code, 0u);
+}
+
+void emit_wasm_global_get(int index) {
+    emit(OP_GLOBAL_GET);
+    buf_uleb(*code, static_cast<unsigned>(index));
+}
+
+void emit_wasm_global_set(int index) {
+    emit(OP_GLOBAL_SET);
+    buf_uleb(*code, static_cast<unsigned>(index));
+}
+
+const int STACK_POINTER_GLOBAL = 0;
+
+void emit_local_address(int slot) {
+    emit_wasm_global_get(STACK_POINTER_GLOBAL);
+    emit_const(slot * 4);
+    emit(OP_I32_ADD);
+}
+
+void emit_local_load(int slot, Ty type) {
+    emit_local_address(slot);
+    emit_i32_load();
+    if (type == TY_CHAR) emit(OP_I32_EXTEND8_S);
 }
 
 void emit_global_get(int index) {
@@ -617,19 +655,33 @@ Local* local_named() {
 // i++ / i-- (значення — старе) і ++i / --i (значення — нове)
 Ty inc_dec(Local* l, bool increment, bool prefix) {
     if (l->ty != TY_INT && l->ty != TY_CHAR) error("++/-- лише для int або char");
-    emit_local(OP_LOCAL_GET, l->index);
-    if (!prefix) emit_local(OP_LOCAL_GET, l->index);
+    int address = alloc_temp();
+    int old_value = prefix ? -1 : alloc_temp();
+    int new_value = alloc_temp();
+    emit_local_address(l->index);
+    emit_local(OP_LOCAL_TEE, address);
+    if (!prefix) {
+        emit_local(OP_LOCAL_GET, address);
+        emit_i32_load();
+        if (l->ty == TY_CHAR) emit(OP_I32_EXTEND8_S);
+        emit_local(OP_LOCAL_SET, old_value);
+    }
+    emit_local(OP_LOCAL_GET, address);
+    emit_i32_load();
+    if (l->ty == TY_CHAR) emit(OP_I32_EXTEND8_S);
     emit_const(1);
     emit(increment ? OP_I32_ADD : OP_I32_SUB);
     if (l->ty == TY_CHAR) convert(TY_INT, TY_CHAR);
-    emit_local(prefix ? OP_LOCAL_TEE : OP_LOCAL_SET, l->index);
+    emit_local(OP_LOCAL_TEE, new_value);
+    emit_i32_store();
+    emit_local(OP_LOCAL_GET, prefix ? new_value : old_value);
     return l->ty;
 }
 
 Ty inc_dec_global(int index, bool increment, bool prefix) {
     Global* g = &globals[index];
     if (g->ty != TY_INT && g->ty != TY_CHAR) error("++/-- лише для int або char");
-    int temp = add_local("", TY_INT)->index;
+    int temp = alloc_temp();
     emit_global_get(index);
     emit_local(OP_LOCAL_SET, temp);
     if (!prefix) emit_local(OP_LOCAL_GET, temp);
@@ -680,7 +732,7 @@ Ty parse_primary() {
                 advance();
                 return inc_dec(l, inc, false);
             }
-            emit_local(OP_LOCAL_GET, l->index);
+            emit_local_load(l->index, l->ty);
             return l->ty;
         }
         int g = find_global(cur.text);
@@ -702,9 +754,19 @@ Ty parse_primary() {
 
 Ty parse_unary() {
     if (accept("&")) {
-        if (cur.kind != IDENT) error("адресується лише глобальна змінна");
+        if (cur.kind != IDENT) error("адресується лише скалярна змінна");
+        Local* local = find_local(cur.text);
+        if (local) {
+            Ty pointer_type = local->ty == TY_INT ? TY_INT_PTR :
+                              local->ty == TY_BOOL ? TY_BOOL_PTR :
+                              local->ty == TY_CHAR ? TY_CHAR_PTR : TY_VOID;
+            if (pointer_type == TY_VOID) error("адреса такого типу поки не підтримується");
+            advance();
+            emit_local_address(local->index);
+            return pointer_type;
+        }
         int g = find_global(cur.text);
-        if (g < 0) error("адреса локальної змінної поки не підтримується");
+        if (g < 0) error("змінну не оголошено");
         Global* value = &globals[g];
         Ty pointer_type = value->ty == TY_INT ? TY_INT_PTR :
                           value->ty == TY_BOOL ? TY_BOOL_PTR :
@@ -721,7 +783,7 @@ Ty parse_unary() {
                     pointer_type == TY_BOOL_PTR ? TY_BOOL :
                     pointer_type == TY_CHAR_PTR ? TY_CHAR : TY_VOID;
         if (target == TY_VOID) error("розіменовується лише типізований вказівник");
-        int address = add_local("", TY_INT)->index;
+        int address = alloc_temp();
         emit_local(OP_LOCAL_SET, address);
         emit_null_check(address);
         emit_local(OP_LOCAL_GET, address);
@@ -869,17 +931,22 @@ Ty parse_assign() {
             bool plain = is("=");
             int op = arith_op(cur.text);
             advance();
+            int value_temp = alloc_temp();
             if (!plain) {
                 if (l->ty != TY_INT && l->ty != TY_CHAR)
                     error("складене присвоєння лише для int або char");
-                emit_local(OP_LOCAL_GET, l->index);
+                emit_local_load(l->index, l->ty);
             }
             convert(parse_assign(), plain ? l->ty : TY_INT);
             if (!plain) {
                 emit(op);
                 if (l->ty == TY_CHAR) convert(TY_INT, TY_CHAR);
             }
-            emit_local(OP_LOCAL_TEE, l->index);
+            emit_local(OP_LOCAL_SET, value_temp);
+            emit_local_address(l->index);
+            emit_local(OP_LOCAL_GET, value_temp);
+            emit_i32_store();
+            emit_local(OP_LOCAL_GET, value_temp);
             return l->ty;
         }
         int g = find_global(cur.text);
@@ -920,13 +987,25 @@ void parse_expr_stmt() {
         else if (pointer == TY_CHAR_PTR) target = TY_CHAR;
         else error("операція потребує типізованого вказівника");
 
-        expect("=");
-        int address = add_local("", TY_INT)->index;
+        int address = alloc_temp();
         emit_local(OP_LOCAL_SET, address);
         emit_null_check(address);
-        Ty value = parse_assign();
-        convert(value, target);
-        int temp = add_local("", TY_INT)->index;
+        bool plain = is("=");
+        int op = arith_op(cur.text);
+        advance();
+        int temp = alloc_temp();
+        if (!plain) {
+            if (target != TY_INT && target != TY_CHAR)
+                error("складене присвоєння через вказівник лише для int або char");
+            emit_local(OP_LOCAL_GET, address);
+            emit_i32_load();
+            if (target == TY_CHAR) emit(OP_I32_EXTEND8_S);
+        }
+        convert(parse_assign(), plain ? target : TY_INT);
+        if (!plain) {
+            emit(op);
+            if (target == TY_CHAR) convert(TY_INT, TY_CHAR);
+        }
         emit_local(OP_LOCAL_SET, temp);
         emit_local(OP_LOCAL_GET, address);
         emit_local(OP_LOCAL_GET, temp);
@@ -948,10 +1027,14 @@ void parse_decl() {
     for (;;) {
         char name[MAX_TEXT];
         expect_ident(name);
+        int value_temp = alloc_temp();
         if (accept("=")) convert(parse_assign(), ty);
         else emit_const(0);
+        emit_local(OP_LOCAL_SET, value_temp);
         Local* l = add_local(name, ty);  // ім'я видно після ініціалізатора
-        emit_local(OP_LOCAL_SET, l->index);
+        emit_local_address(l->index);
+        emit_local(OP_LOCAL_GET, value_temp);
+        emit_i32_store();
         if (!accept(",")) break;
     }
     expect(";");
@@ -1062,7 +1145,7 @@ void parse_stmt() {
             error("функція має повернути значення");
         }
         expect(";");
-        emit(OP_RETURN);
+        emit_br(OP_BR, function_return_label);
     } else if (accept("break")) {
         if (nloops == 0) error("'break' поза циклом");
         emit_br(OP_BR, brk_label[nloops - 1]);
@@ -1199,29 +1282,62 @@ void parse_function() {
     nlocals = 0;
     next_index = 0;
     scope_depth = 0;
-    depth = 1;  // тіло функції — неявний блок
+    depth = 1;
     nloops = 0;
     open_scope();
     for (int i = 0; i < n; ++i) add_local(pnames[i][0] ? pnames[i] : "", params[i]);
+
+    // Параметри й локальні скаляри зберігаються у кадрі лінійної пам'яті.
+    wasm_temp_base = n;
+    wasm_temp_count = 0;
+    frame_base_local = alloc_temp();
+    open_block(OP_BLOCK, ret == TY_VOID ? BLOCK_EMPTY : BLOCK_I32);
+    function_return_label = depth - 1;
+
     expect("{");
     while (!accept("}")) {
         if (cur.kind == END) error("незакрите тіло функції");
         parse_stmt();
     }
     close_scope();
-    if (ret != TY_VOID) emit_const(0);  // дійшли до кінця без return: 0, як main у C++
+    if (ret != TY_VOID) emit_const(0);
+    close_block();
+    emit_local(OP_LOCAL_GET, frame_base_local);
+    emit_wasm_global_set(STACK_POINTER_GLOBAL);
+    emit(OP_RETURN);
     emit(OP_END);
 
-    // Запис для секції коду: локалі (усі i32 однією групою) і сам код.
+    int frame_bytes = next_index * 4;
     Buf entry;
     buf_init(entry);
-    int extra = next_index - n;
-    if (extra > 0) {
+    code = &entry;
+    if (wasm_temp_count > 0) {
         buf_uleb(entry, 1u);
-        buf_uleb(entry, static_cast<unsigned>(extra));
+        buf_uleb(entry, static_cast<unsigned>(wasm_temp_count));
         buf_byte(entry, 0x7f);
     } else {
         buf_uleb(entry, 0u);
+    }
+    emit_wasm_global_get(STACK_POINTER_GLOBAL);
+    emit_local(OP_LOCAL_SET, frame_base_local);
+    // Не дозволяти кадрам зростати вниз у зарезервовані адреси глобальних даних.
+    emit_wasm_global_get(STACK_POINTER_GLOBAL);
+    emit_const(frame_bytes);
+    emit(OP_I32_SUB);
+    emit_const(STACK_MIN_ADDRESS);
+    emit(OP_I32_LT_S);
+    emit(OP_IF);
+    emit(BLOCK_EMPTY);
+    emit(OP_UNREACHABLE);
+    emit(OP_END);
+    emit_wasm_global_get(STACK_POINTER_GLOBAL);
+    emit_const(frame_bytes);
+    emit(OP_I32_SUB);
+    emit_wasm_global_set(STACK_POINTER_GLOBAL);
+    for (int i = 0; i < n; ++i) {
+        emit_local_address(i);
+        emit_local(OP_LOCAL_GET, i);
+        emit_i32_store();
     }
     buf_bytes(entry, body);
     buf_free(body);
@@ -1292,6 +1408,16 @@ void write_module() {
     buf_byte(sec, 0x00);
     buf_uleb(sec, 1u);
     buf_section(out, 5, sec);
+
+    // 6: прихований вказівник на верхівку стека; адреси змінних програми — в пам'яті.
+    sec.len = 0;
+    buf_uleb(sec, 1u);
+    buf_byte(sec, 0x7f);
+    buf_byte(sec, 0x01);
+    buf_byte(sec, 0x41);
+    buf_sleb(sec, 65536);
+    buf_byte(sec, 0x0b);
+    buf_section(out, 6, sec);
 
     // 7: експорт main і memory
     sec.len = 0;
