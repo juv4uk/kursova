@@ -1,6 +1,6 @@
 # Курсова робота з ООП
 
-<p><a href="https://juv4uk.github.io/kursova/"><strong>▶ Відкрити компілятор kcc у переглядачі</strong></a> · <a href="https://github.com/juv4uk/kursova/actions/workflows/ci.yml?query=branch%3Amain+is%3Asuccess">kcc.html з CI</a></p>
+<p><a href="https://juv4uk.github.io/kursova/"><strong>▶ Відкрити компілятор kcc у переглядачі</strong></a> · <a href="https://github.com/juv4uk/kursova/actions/workflows/ci.yml?query=branch%3Amain+is%3Asuccess">kcc.html з CI</a> · <a href="https://github.com/juv4uk/kursova/releases">чернетки релізів</a></p>
 <sub>Сторінка відкривається одразу, встановлювати нічого не треба.</sub>
 
 - **Дисципліна:** Об’єктно-орієнтоване програмування
@@ -40,6 +40,12 @@ GitHub не відкриває HTML як сторінку: на сайті ти 
 3. Відкрий завантажений файл у браузері.
 
 Артефакт GitHub зберігає 90 днів, а свіжий з'являється після кожного пуша.
+
+**Чернетка релізу.** Після успішних перевірок Linux GCC + ASan/UBSan, Linux
+Clang, Windows MSVC і браузерної збірки CI створює чернетку релізу. У ній є
+виконувані файли для трьох платформних збірок і самодостатній
+`kcc.html`. Чернетки доступні у [Releases](https://github.com/juv4uk/kursova/releases);
+вони не публікуються як звичайні випуски.
 
 **Файл із репозиторію, на телефоні (Android, Chrome):**
 
@@ -193,9 +199,9 @@ GitHub не відкриває HTML як сторінку: на сайті ти 
 11. Самозбірка за принципом Вірта: stage 0 (kcc на C++) збирає stage 1 (kcc
     мовою kcc), фініш — stage 2 і stage 3 збігаються байт у байт. Аудит, міра й
     порядок кроків — у [`docs/bootstrap.md`](docs/bootstrap.md). Почато:
-    `self/kcc.cpp` — stage 1, однопрохідний компілятор мовою kcc; уже
-    компілює `int`/`bool`, функції й цикли (hello, factorial, collatz,
-    fizzbuzz, primes) так само, як stage 0.
+    `self/kcc.cpp` — stage 1, однопрохідний компілятор мовою kcc; компілює
+    `int`/`bool` і локальний знаковий `char` (8 біт), функції, цикли,
+    присвоєння та п'ять базових прикладів так само, як stage 0.
 12. Конструктори й деструктори, placement new і явний виклик деструктора в
     самій мові — коли вони спростять код самозбірного компілятора.
 13. Заміри: `Arena`/`Pool` проти стандартного `new`/`delete` на великих програмах.
@@ -262,4 +268,5 @@ build/kcc examples/primes.cpp --stats         # ще й статистика а�
 - `self/kcc.cpp` — stage 1: kcc мовою kcc (читає джерело з вводу, пише `.wasm` на вивід)
 - `examples/` — приклади, `examples/mistakes/` — типові помилки з пам'яттю для показу,
   `tests/` — тести, `demo/` — готові сторінки для показу
-- `.github/workflows/ci.yml` — CI: Linux, macOS, Windows
+- `.github/workflows/ci.yml` — CI: Linux (GCC і Clang), Windows (MSVC);
+  після успіху створює чернетку релізу
