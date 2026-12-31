@@ -1035,6 +1035,8 @@ Ty compound_value_type(const char* op, Ty type) {
 
 Ty parse_assign();
 Ty parse_member();
+// &вираз: адреса поля замість його значення (для &s->fields[i], &o.x).
+bool member_address_only = false;
 bool at_assign_op(const Token& t);
 
 // Аргумент для параметра T&: адреса змінної того самого типу. Посилання
@@ -1215,10 +1217,38 @@ int index_address_array(Ty aty) {
 }
 
 Ty parse_member_from_address(Ty cur_ty, bool base_const);
+void emit_struct_copy(int dst_temp, int src_temp, int size);
+void emit_struct_source(Ty ty);
 Ty parse_index_postfix(Ty t);
 
 // a[i] для масиву: адреса масиву вже на стеку, cur - '['. Елемент-масив
 // дає адресу вкладеного масиву, а елемент-структура — адресу об'єкта.
+// Адреса елемента масиву для &a[i]: байт не читаємо, лишаємо адресу в стеку.
+Ty array_address_expr(Ty aty, bool base_const) {
+    Ty elem = array_elem(aty);
+    int esize = size_of(elem);
+    expect("[");
+    Ty index = parse_assign();
+    expect("]");
+    convert(index, TY_INT);
+    if (esize != 1) {
+        emit_const(esize);
+        emit(OP_I32_MUL);
+    }
+    emit(OP_I32_ADD);
+    if (is_array(elem)) return array_address_expr(elem, base_const);
+    if (is_struct(elem)) {
+        if (is(".") || is("->")) {
+            member_address_only = true;
+            Ty member = parse_member_from_address(elem, base_const);
+            member_address_only = false;
+            return member;
+        }
+        return struct_ptr_ty(struct_index(elem));
+    }
+    return make_pointer_type(elem, base_const);
+}
+
 Ty array_index_expr(Ty aty, bool base_const) {
     Ty elem = array_elem(aty);
     int esize = size_of(elem);
@@ -1427,19 +1457,26 @@ Ty parse_unary() {
     }
     if (accept("&")) {
         if (cur.kind != IDENT) error("адресується лише змінна");
+        if (nxt.kind == PUNCT && (same(nxt.text, ".") || same(nxt.text, "->"))) {
+            member_address_only = true;
+            Ty member = parse_member();
+            member_address_only = false;
+            if (!is_pointer(member)) error("адреса такого поля не підтримується");
+            return member;
+        }
         Local* local = find_local(cur.text);
-        if (local && is_array(local->ty) && is_struct(array_elem(local->ty)) &&
+        if (local && is_array(local->ty) &&
             nxt.kind == PUNCT && same(nxt.text, "[")) {
             advance();
             emit_local_address(local->index);
-            return array_index_expr(local->ty, local->is_const);
+            return array_address_expr(local->ty, local->is_const);
         }
         int sg = find_global(cur.text);
         if (!local && sg >= 0 && is_array(globals[sg].ty) &&
-            is_struct(array_elem(globals[sg].ty)) && nxt.kind == PUNCT && same(nxt.text, "[")) {
+            nxt.kind == PUNCT && same(nxt.text, "[")) {
             advance();
             emit_const(globals[sg].address);
-            return array_index_expr(globals[sg].ty, globals[sg].is_const);
+            return array_address_expr(globals[sg].ty, globals[sg].is_const);
         }
         if (local && is_struct(local->ty)) {
             advance();
@@ -1570,6 +1607,10 @@ Ty parse_member_from_address(Ty cur_ty, bool base_const) {
             return struct_ptr_ty(struct_index(elem));
         }
         int address = index_address_array(cur_ty);
+        if (member_address_only) {
+            emit_local(OP_LOCAL_GET, address);
+            return make_pointer_type(elem, base_const);
+        }
         if (at_assign_op(cur)) {
             bool plain = is("=");
             int op = arith_op(cur.text);
@@ -1597,7 +1638,22 @@ Ty parse_member_from_address(Ty cur_ty, bool base_const) {
         emit_field_load(elem);
         return elem;
     }
-    if (is_struct(cur_ty)) error("структура за значенням поки не підтримується");
+    if (is_struct(cur_ty)) {
+        // fn->code = entry: ціла структура в поле через адресу ланцюжка.
+        if (at_assign_op(cur)) {
+            if (!same(cur.text, "=")) error("структуру можна лише присвоїти цілком");
+            if (base_const) error("не можна змінювати поле const-структури");
+            advance();
+            int dst_temp = alloc_temp();
+            emit_local(OP_LOCAL_SET, dst_temp);
+            emit_struct_source(cur_ty);
+            int src_temp = alloc_temp();
+            emit_local(OP_LOCAL_SET, src_temp);
+            emit_struct_copy(dst_temp, src_temp, size_of(cur_ty));
+            return TY_VOID;
+        }
+        error("структура за значенням поки не підтримується");
+    }
     // b.len++ / b.len--: поле-скаляр на адресі, яку вже дала ланцюжок полів.
     if (is("++") || is("--")) {
         if (base_const) error("не можна змінювати поле const-структури");
@@ -1632,6 +1688,10 @@ Ty parse_member_from_address(Ty cur_ty, bool base_const) {
         emit_field_load(cur_ty);
         int address = index_address(cur_ty);
         Ty target = pointer_base_type(cur_ty);
+        if (member_address_only) {
+            emit_local(OP_LOCAL_GET, address);
+            return make_pointer_type(target, base_const);
+        }
         if (at_assign_op(cur)) {
             if (base_const) error("не можна змінювати поле const-структури");
             char operation[MAX_TEXT];
@@ -1690,6 +1750,7 @@ Ty parse_member_from_address(Ty cur_ty, bool base_const) {
         emit_local(OP_LOCAL_GET, value_temp);
         return cur_ty;
     }
+    if (member_address_only) return make_pointer_type(cur_ty, base_const);
     emit_field_load(cur_ty);
     return cur_ty;
 
@@ -2224,11 +2285,17 @@ void parse_expr_stmt() {
         }
         if (is_array(pointer) && !is_struct(array_elem(pointer))) {
             Ty elem = array_elem(pointer);
-            if (is_array(elem) || is_struct(elem))
-                error("присвоєння елементу такого масиву поки не підтримується");
             advance();
             if (l) emit_local_address(l->index); else emit_const(globals[g].address);
             int address = index_address_array(pointer);
+            // pnames[n][0] = v: вкладені виміри масиву — далі тим самим шляхом.
+            while (is_array(elem) && is("[")) {
+                emit_local(OP_LOCAL_GET, address);
+                address = index_address_array(elem);
+                elem = array_elem(elem);
+            }
+            if (is_array(elem) || is_struct(elem))
+                error("присвоєння елементу такого масиву поки не підтримується");
             if (!at_assign_op(cur))
                 error("індексований вираз на початку інструкції буває лише присвоєнням");
             bool plain = is("=");
