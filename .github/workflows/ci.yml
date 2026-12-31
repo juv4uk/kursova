@@ -71,7 +71,7 @@ jobs:
         run: |
           if [ -x build/kursova ]; then ./build/kursova; else ./build/Debug/kursova.exe; fi
 
-      - name: Підготувати виконувані файли для чернетки релізу
+      - name: Підготувати виконувані файли для релізу
         env:
           ASSET: ${{ matrix.asset }}
         run: |
@@ -161,7 +161,7 @@ jobs:
           if-no-files-found: error
 
   publish-draft:
-    name: Чернетка релізу
+    name: Реліз
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [build-test, browser-page]
     runs-on: ubuntu-24.04
@@ -204,7 +204,7 @@ jobs:
           test -s release-assets/kcc-stage1.wasm
           (cd release-assets && sha256sum * > SHA256SUMS)
 
-      - name: Створити або оновити чернетку релізу
+      - name: Опублікувати реліз
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -218,22 +218,22 @@ jobs:
           tag="v${date_key}.${seconds_of_day}.${milliseconds}+${short_sha}"
           built_utc="$(date -u +'%Y-%m-%d %H:%M:%S UTC')"
           title="Курсова — збірка $built_utc ($short_sha)"
-          notes="Автоматична проміжна чернетка збірки main. Це НЕ підтверджена самозбірка: kcc-stage1.wasm зібрано Stage 0, а Stage 1 ще не компілює власний self/kcc.cpp.
+          notes="Автоматичний випуск збірки main. Це НЕ підтверджена самозбірка: kcc-stage1.wasm зібрано Stage 0, а Stage 1 ще не компілює власний self/kcc.cpp.
 
           Коміт: $GITHUB_SHA
 
-          У вкладеннях — виконувана програма й компілятор для Linux (GCC, Clang), Windows (MSVC), самодостатня HTML-сторінка kcc, початковий kcc-stage1.wasm, зібраний Stage 0, і SHA256SUMS. Stage 1 має типізовані int*, bool*, char*, nullptr, адресацію скалярів через &, читання й запис через *, кадри локальних значень, арифметику вказівників, іменовані enum, обмежений switch, 32-бітний unsigned, static_cast і побітові операції. Перший блокер для самокомпіляції — const char*; також потрібні struct і доступ до полів, посилання, масиви з індексацією, new[] і delete[]."
+          У вкладеннях — виконувана програма й компілятор для Linux (GCC, Clang), Windows (MSVC), самодостатня HTML-сторінка kcc, початковий kcc-stage1.wasm, зібраний Stage 0, і SHA256SUMS. Stage 1 має типізовані int*, bool*, char*, nullptr, адресацію скалярів через &, читання й запис через *, кадри локальних значень, арифметику вказівників, іменовані enum, обмежений switch, 32-бітний unsigned, static_cast, побітові операції, const-кваліфіковані типи, struct із полями й доступом через . і ->, індексацію p[i], new[] і delete[]. Перший блокер для самокомпіляції — посилання (Buf&) у параметрах; далі потрібні поля-масиви в структурах, рядкові літерали й решта конструкцій."
           # GITHUB_TOKEN не може створити реліз для старого commit, якщо main уже змінив workflow.
-          # Застарілий прогін пропускаємо; актуальний main отримає власну чернетку.
+          # Застарілий прогін пропускаємо; актуальний main отримає власний випуск.
           current_main="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')"
           if [[ "$current_main" != "$GITHUB_SHA" ]]; then
-            echo "::notice::Чернетку пропущено: перевірений коміт $GITHUB_SHA застарів, main зараз $current_main."
+            echo "::notice::Випуск пропущено: перевірений коміт $GITHUB_SHA застарів, main зараз $current_main."
             exit 0
           fi
 
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$tag" release-assets/* --repo "$GITHUB_REPOSITORY" --clobber
-            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft --title "$title" --notes "$notes"
+            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --title "$title" --notes "$notes"
           else
-            gh release create "$tag" release-assets/* --repo "$GITHUB_REPOSITORY" --draft --title "$title" --notes "$notes" --target "$GITHUB_SHA"
+            gh release create "$tag" release-assets/* --repo "$GITHUB_REPOSITORY" --title "$title" --notes "$notes" --target "$GITHUB_SHA"
           fi

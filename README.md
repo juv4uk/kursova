@@ -1,6 +1,6 @@
 # Курсова робота з ООП
 
-<p><a href="https://juv4uk.github.io/kursova/"><strong>▶ Відкрити компілятор kcc у переглядачі</strong></a> · <a href="https://github.com/juv4uk/kursova/actions/workflows/ci.yml?query=branch%3Amain+is%3Asuccess">kcc.html з CI</a> · <a href="https://github.com/juv4uk/kursova/releases">чернетки релізів</a></p>
+<p><a href="https://juv4uk.github.io/kursova/"><strong>▶ Відкрити компілятор kcc у переглядачі</strong></a> · <a href="https://github.com/juv4uk/kursova/actions/workflows/ci.yml?query=branch%3Amain+is%3Asuccess">kcc.html з CI</a> · <a href="https://github.com/juv4uk/kursova/releases">релізи</a></p>
 <sub>Сторінка відкривається одразу, встановлювати нічого не треба.</sub>
 
 - **Дисципліна:** Об’єктно-орієнтоване програмування
@@ -41,14 +41,13 @@ GitHub не відкриває HTML як сторінку: на сайті ти 
 
 Артефакт GitHub зберігає 90 днів, а свіжий з'являється після кожного пуша.
 
-**Чернетка релізу.** Після успішних перевірок Linux GCC + ASan/UBSan, Linux
-Clang, Windows MSVC і браузерної збірки CI створює чернетку релізу. У ній є
+**Реліз.** Після успішних перевірок Linux GCC + ASan/UBSan, Linux
+Clang, Windows MSVC і браузерної збірки CI публікує реліз. У ньому є
 виконувані файли для трьох платформних збірок, самодостатній `kcc.html`,
 початковий `kcc-stage1.wasm`, зібраний Stage 0, і файл `SHA256SUMS`.
 Це проміжна збірка: Stage 1 ще не компілює власний `self/kcc.cpp`, тому
-чернетка не є підтвердженням самозбірки. Чернетки доступні у
-[Releases](https://github.com/juv4uk/kursova/releases); вони не публікуються
-як звичайні випуски.
+реліз не є підтвердженням самозбірки. Релізи доступні у
+[Releases](https://github.com/juv4uk/kursova/releases).
 
 **Файл із репозиторію, на телефоні (Android, Chrome):**
 
@@ -277,4 +276,4 @@ build/kcc examples/primes.cpp --stats         # ще й статистика а�
 - `examples/` — приклади, `examples/mistakes/` — типові помилки з пам'яттю для показу,
   `tests/` — тести, `demo/` — готові сторінки для показу
 - `.github/workflows/ci.yml` — CI: Linux (GCC і Clang), Windows (MSVC);
-  після успіху створює чернетку релізу
+  після успіху публікує реліз
