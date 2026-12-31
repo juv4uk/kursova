@@ -232,8 +232,14 @@ jobs:
         run: |
           set -euo pipefail
           short_sha="${GITHUB_SHA:0:12}"
-          tag="kursova-$short_sha"
-          title="Курсова — збірка $short_sha"
+          # SemVer-мітка: дата, секунди доби й мілісекунди дають монотонний порядок.
+          # GitHub показує новіші SemVer-збірки вище за старі; SHA робить мітку унікальною.
+          date_key="$(date -u +%Y%m%d)"
+          seconds_of_day="$((10#$(date -u +%H%M%S)))"
+          milliseconds="$((10#$(date -u +%N | cut -c1-3)))"
+          tag="v${date_key}.${seconds_of_day}.${milliseconds}+${short_sha}"
+          built_utc="$(date -u +'%Y-%m-%d %H:%M:%S UTC')"
+          title="Курсова — збірка $built_utc ($short_sha)"
           notes="Автоматична чернетка з успішної самозбірки main.
 
           Коміт: $GITHUB_SHA
