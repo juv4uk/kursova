@@ -681,8 +681,8 @@ const int STACK_MIN_ADDRESS = STR_BASE + STR_POOL_MAX;
 const int HEAP_START = STACK_MIN_ADDRESS + 4;  // STACK_MIN_ADDRESS має залишок 4 за модулем 8
 const int HEAP_NEW_TAG = 1262698496;
 const int HEAP_FREE_TAG = 1262702318;
-int heap_heap_byte_count_local = 0;
-int heap_heap_pointer_local = 0;
+int heap_byte_count_local = 0;
+int heap_pointer_local = 0;
 int heap_allocation_kind = 0;
 const int MEMORY_PAGES = 64;
 const int STACK_TOP = MEMORY_PAGES * 65536;
@@ -1322,16 +1322,16 @@ void emit_reference_arg(Ty ref) {
     if (accept("*")) {
         if (!is_struct(target) || cur.kind != IDENT)
             error("розіменований аргумент посилання потребує вказівника на структуру");
-        Local* heap_pointer_local = find_local(cur.text);
-        int pointer_global = heap_pointer_local ? -1 : find_global(cur.text);
-        Ty pointer_type = heap_pointer_local ? heap_pointer_local->ty :
+        Local* pointer_local = find_local(cur.text);
+        int pointer_global = pointer_local ? -1 : find_global(cur.text);
+        Ty pointer_type = pointer_local ? pointer_local->ty :
                           pointer_global >= 0 ? globals[pointer_global].ty : TY_VOID;
         if (!is_struct_ptr(pointer_type) || struct_index(pointer_type) != struct_index(target))
             error("несумісний вказівник для структурного посилання");
         int address = alloc_temp();
-        if (heap_pointer_local) {
+        if (pointer_local) {
             advance();
-            emit_local_load(heap_pointer_local->index, heap_pointer_local->ty);
+            emit_local_load(pointer_local->index, pointer_local->ty);
         } else {
             if (pointer_global < 0) error("вказівник не оголошено");
             advance();
