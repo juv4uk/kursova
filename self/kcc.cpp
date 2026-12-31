@@ -1489,7 +1489,7 @@ int declare_func(const char* name, Ty ret, int nparams, Ty* params, bool importe
     return f;
 }
 
-void parse_global_decl(Ty ty, char* first_name, bool is_const = false) {
+void parse_global_decl(Ty ty, char* first_name, bool is_const) {
     if (ty == TY_VOID) error("глобальна змінна не може мати тип void");
     char name[MAX_TEXT];
     copy_str(name, first_name, MAX_TEXT);
