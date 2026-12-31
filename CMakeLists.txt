@@ -213,7 +213,8 @@ if(NODE_EXECUTABLE)
   add_test(NAME self_compile_chain
     COMMAND ${NODE_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/support/check_self_compile.mjs
             $<TARGET_FILE:kcc> ${KCC_STAGE1} ${CMAKE_SOURCE_DIR}/tests/support/run_wasm.mjs
-            ${CMAKE_SOURCE_DIR}/examples/hello.cpp)
+            ${CMAKE_SOURCE_DIR}/examples/hello.cpp
+            ${CMAKE_SOURCE_DIR}/tests/stage1)
 
   # JS самих сторінок під node з підробкою DOM
   set(KCC_CHECK_PAGE ${CMAKE_SOURCE_DIR}/tests/support/check_page.mjs)

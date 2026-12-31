@@ -9,7 +9,7 @@
 // тест не падає: він друкує SELF-COMPILE-NOT-YET із кодом і текстом відмови
 // Stage 1 і виходить з кодом 0. Як тільки Stage 1 збере весь файл, тест
 // перевіряє вже справжній ланцюг до Stage 3.
-import { readFileSync, existsSync, mkdtempSync, rmSync, appendFileSync } from "node:fs";
+import { readFileSync, existsSync, readdirSync, mkdtempSync, rmSync, appendFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -22,9 +22,9 @@ function report(message) {
   }
 }
 
-const [kcc, source, runner, hello] = process.argv.slice(2);
+const [kcc, source, runner, hello, stage1Tests] = process.argv.slice(2);
 if (!kcc || !source || !runner) {
-  console.error("вжиток: check_self_compile.mjs <kcc stage 0> <self/kcc.cpp> <run_wasm.mjs> [hello.cpp]");
+  console.error("вжиток: check_self_compile.mjs <kcc stage 0> <self/kcc.cpp> <run_wasm.mjs> [hello.cpp] [тека tests/stage1]");
   process.exit(2);
 }
 
@@ -123,6 +123,44 @@ if (hello && existsSync(hello)) {
     cleanup();
     process.exit(1);
   }
+}
+
+// Корпус: самозібраний Stage 2 мусить так само, як Stage 1, збирати всі тести
+// Stage 1 — позитивні байт у байт, негативні з тією самою діагностикою.
+if (stage1Tests && existsSync(stage1Tests)) {
+  const compileWith = (compiler, input) => {
+    const r = spawnSync(process.execPath, [runner, compiler], { input, maxBuffer: 64 * 1024 * 1024 });
+    return { status: r.status, out: r.stdout || Buffer.alloc(0) };
+  };
+  const files = readdirSync(stage1Tests).filter((f) => f.endsWith(".cpp")).sort();
+  let positive = 0;
+  let negative = 0;
+  for (const name of files) {
+    const input = readFileSync(join(stage1Tests, name));
+    const a = compileWith(stage1, input);
+    const b = compileWith(stage2, input);
+    if (name.startsWith("error_")) {
+      if (a.status === 0 || b.status === 0 || !a.out.equals(b.out)) {
+        console.error(`FAIL: ${name}: Stage 1 (код ${a.status}) і Stage 2 (код ${b.status}) розійшлися`);
+        cleanup();
+        process.exit(1);
+      }
+      negative++;
+      continue;
+    }
+    if (a.status !== 0 || b.status !== 0) {
+      console.error(`FAIL: ${name}: не зібрано (Stage 1 код ${a.status}, Stage 2 код ${b.status})`);
+      cleanup();
+      process.exit(1);
+    }
+    if (!a.out.equals(b.out)) {
+      console.error(`FAIL: ${name}: .wasm Stage 1 (${a.out.length} Б) і Stage 2 (${b.out.length} Б) різні`);
+      cleanup();
+      process.exit(1);
+    }
+    positive++;
+  }
+  report(`Корпус Stage 1 через Stage 2: ${positive} позитивних байт у байт, ${negative} негативних із тією самою діагностикою`);
 }
 
 report(`SELF-COMPILE-OK: Stage 2 == Stage 3 (${stage2Bytes.length} Б, байт у байт)`);
