@@ -1042,6 +1042,30 @@ bool at_assign_op(const Token& t);
 void emit_reference_arg(Ty ref) {
     Ty target = ref_target(ref);
     bool referent_const = is_const_reference(ref);
+    // *pointer може прив'язуватися до T& лише коли pointer має сумісний T*.
+    if (accept("*")) {
+        if (!is_struct(target) || cur.kind != IDENT)
+            error("розіменований аргумент посилання потребує вказівника на структуру");
+        Local* pointer_local = find_local(cur.text);
+        int pointer_global = pointer_local ? -1 : find_global(cur.text);
+        Ty pointer_type = pointer_local ? pointer_local->ty :
+                          pointer_global >= 0 ? globals[pointer_global].ty : TY_VOID;
+        if (!is_struct_ptr(pointer_type) || struct_index(pointer_type) != struct_index(target))
+            error("несумісний вказівник для структурного посилання");
+        int address = alloc_temp();
+        if (pointer_local) {
+            advance();
+            emit_local_load(pointer_local->index, pointer_local->ty);
+        } else {
+            if (pointer_global < 0) error("вказівник не оголошено");
+            advance();
+            emit_global_get(pointer_global);
+        }
+        emit_local(OP_LOCAL_SET, address);
+        emit_null_check(address);
+        emit_local(OP_LOCAL_GET, address);
+        return;
+    }
     if (cur.kind != IDENT || (nxt.kind == PUNCT && same(nxt.text, "(")))
         error("посилання прив'язується лише до змінної");
     Local* l = find_local(cur.text);
