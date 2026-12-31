@@ -1404,12 +1404,24 @@ Ty parse_unary() {
     if (accept("&")) {
         if (cur.kind != IDENT) error("адресується лише змінна");
         Local* local = find_local(cur.text);
+        if (local && is_array(local->ty) && is_struct(array_elem(local->ty)) &&
+            nxt.kind == PUNCT && same(nxt.text, "[")) {
+            advance();
+            emit_local_address(local->index);
+            return array_index_expr(local->ty, local->is_const);
+        }
+        int sg = find_global(cur.text);
+        if (!local && sg >= 0 && is_array(globals[sg].ty) &&
+            is_struct(array_elem(globals[sg].ty)) && nxt.kind == PUNCT && same(nxt.text, "[")) {
+            advance();
+            emit_const(globals[sg].address);
+            return array_index_expr(globals[sg].ty, globals[sg].is_const);
+        }
         if (local && is_struct(local->ty)) {
             advance();
             emit_local_address(local->index);
             return struct_ptr_ty(struct_index(local->ty));
         }
-        int sg = find_global(cur.text);
         if (!local && sg >= 0 && is_struct(globals[sg].ty)) {
             advance();
             emit_const(globals[sg].address);
