@@ -849,6 +849,31 @@ Ty inc_dec_global(int index, bool increment, bool prefix) {
     return g->ty;
 }
 
+// p[i]: адреса елемента з перевіркою nullptr; масштаб — розмір елемента.
+int index_address(Ty pointer) {
+    expect("[");
+    Ty index = parse_assign();
+    expect("]");
+    convert(index, TY_INT);
+    int element_size = pointer_element_size(pointer);
+    if (element_size != 1) {
+        emit_const(element_size);
+        emit(OP_I32_MUL);
+    }
+    emit(OP_I32_ADD);
+    int address = alloc_temp();
+    emit_local(OP_LOCAL_SET, address);
+    emit_null_check(address);
+    return address;
+}
+
+Ty index_read(Ty pointer) {
+    int address = index_address(pointer);
+    emit_local(OP_LOCAL_GET, address);
+    emit_i32_load();
+    return pointer_base_type(pointer);
+}
+
 Ty parse_primary() {
     if (cur.kind == NUMBER || cur.kind == CHAR) {
         bool is_unsigned = cur.kind == NUMBER && cur.unsigned_literal;
@@ -898,6 +923,7 @@ Ty parse_primary() {
                 return inc_dec(l, inc, false);
             }
             emit_local_load(l->index, l->ty);
+            if (is("[") && is_pointer(l->ty)) return index_read(l->ty);
             return l->ty;
         }
         int g = find_global(cur.text);
@@ -909,6 +935,7 @@ Ty parse_primary() {
                 return inc_dec_global(g, inc, false);
             }
             emit_global_get(g);
+            if (is("[") && is_pointer(globals[g].ty)) return index_read(globals[g].ty);
             return globals[g].ty;
         }
         int e = find_enum_constant(cur.text);
@@ -1336,6 +1363,45 @@ void parse_expr_stmt() {
         emit_local(OP_LOCAL_GET, temp);
         emit_i32_store();
         return;
+    }
+    // p[i] = value: індексація на початку інструкції — лише присвоєння.
+    if (cur.kind == IDENT && nxt.kind == PUNCT && same(nxt.text, "[")) {
+        Local* l = find_local(cur.text);
+        int g = -1;
+        if (!l) g = find_global(cur.text);
+        Ty pointer = l ? l->ty : (g >= 0 ? globals[g].ty : TY_VOID);
+        if (is_pointer(pointer)) {
+            advance();
+            if (l) emit_local_load(l->index, l->ty);
+            else emit_global_get(g);
+            int address = index_address(pointer);
+            if (is_const_pointer(pointer))
+                error("не можна змінювати дані через const-вказівник");
+            if (!at_assign_op(cur))
+                error("індексований вираз на початку інструкції буває лише присвоєнням");
+            Ty target = pointer_base_type(pointer);
+            bool plain = is("=");
+            int op = arith_op(cur.text);
+            advance();
+            int temp = alloc_temp();
+            if (!plain) {
+                if (target != TY_INT && target != TY_CHAR)
+                    error("складене присвоєння через вказівник лише для int або char");
+                emit_local(OP_LOCAL_GET, address);
+                emit_i32_load();
+                if (target == TY_CHAR) emit(OP_I32_EXTEND8_S);
+            }
+            convert(parse_assign(), plain ? target : TY_INT);
+            if (!plain) {
+                emit(op);
+                if (target == TY_CHAR) convert(TY_INT, TY_CHAR);
+            }
+            emit_local(OP_LOCAL_SET, temp);
+            emit_local(OP_LOCAL_GET, address);
+            emit_local(OP_LOCAL_GET, temp);
+            emit_i32_store();
+            return;
+        }
     }
     Ty t = parse_assign();
     if (t != TY_VOID) emit(OP_DROP);
