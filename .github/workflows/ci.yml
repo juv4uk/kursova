@@ -222,13 +222,18 @@ jobs:
 
           Коміт: $GITHUB_SHA
 
-          У вкладеннях — виконувана програма й компілятор для Linux (GCC, Clang), Windows (MSVC), самодостатня HTML-сторінка kcc, початковий kcc-stage1.wasm, зібраний Stage 0, і SHA256SUMS. Stage 1 має типізовані int*, bool*, char*, nullptr, адресацію скалярів через &, читання й запис через *, кадри локальних значень, арифметику вказівників, іменовані enum, обмежений switch, 32-бітний unsigned, static_cast, побітові операції, const-кваліфіковані типи, struct із полями й доступом через . і ->, індексацію p[i], new[] і delete[]. Перший блокер для самокомпіляції — посилання (Buf&) у параметрах; далі потрібні поля-масиви в структурах, рядкові літерали й решта конструкцій."
-          # GITHUB_TOKEN не може створити реліз для старого commit, якщо main уже змінив workflow.
-          # Застарілий прогін пропускаємо; актуальний main отримає власну чернетку.
+          У вкладеннях — виконувана програма й компілятор для Linux (GCC, Clang), Windows (MSVC), самодостатня HTML-сторінка kcc, початковий kcc-stage1.wasm, зібраний Stage 0, і SHA256SUMS. Stage 1 має типізовані int*, bool*, char*, nullptr, адресацію скалярів через &, читання й запис через *, кадри локальних значень, арифметику вказівників, іменовані enum, обмежений switch, 32-бітний unsigned, static_cast, побітові операції, const-кваліфіковані типи, struct із полями й доступом через . і ->, індексацію p[i], new[] і delete[]. Посилання T& і const T& (зокрема на структури) вже є. Ратчет самозбірки — Stage 1 приймає self/kcc.cpp до рядка 79; наступна стіна — індексація поля-вказівника й цілі присвоєння (b.data[b.len++]), далі поля-масиви в структурах, рядкові літерали й решта конструкцій."
+          # GITHUB_TOKEN створює реліз для коміта, чий workflow ще чинний на main.
+          # Тому застарілий прогін пропускаємо лише тоді, коли .github/workflows/ci.yml
+          # на main інший; якщо файл той самий, чернетка для перевіреного коміта виходить.
           current_main="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')"
           if [[ "$current_main" != "$GITHUB_SHA" ]]; then
-            echo "::notice::Чернетку пропущено: перевірений коміт $GITHUB_SHA застарів, main зараз $current_main."
-            exit 0
+            here="$(gh api "repos/$GITHUB_REPOSITORY/contents/.github/workflows/ci.yml?ref=$GITHUB_SHA" --jq '.sha')"
+            there="$(gh api "repos/$GITHUB_REPOSITORY/contents/.github/workflows/ci.yml?ref=$current_main" --jq '.sha')"
+            if [[ -z "$here" || "$here" != "$there" ]]; then
+              echo "::notice::Чернетку пропущено: перевірений коміт $GITHUB_SHA застарів, а workflow на main інший ($current_main)."
+              exit 0
+            fi
           fi
 
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
