@@ -798,10 +798,14 @@ Local* local_named() {
     return l;
 }
 
+int pointer_element_size(Ty pointer);
+
 // i++ / i-- (значення — старе) і ++i / --i (значення — нове)
 Ty inc_dec(Local* l, bool increment, bool prefix) {
     if (l->is_const) error("не можна змінювати const-змінну");
-    if (l->ty != TY_INT && l->ty != TY_CHAR) error("++/-- лише для int або char");
+    if (l->ty != TY_INT && l->ty != TY_CHAR && !is_pointer(l->ty))
+        error("++/-- лише для int, char або типізованого вказівника");
+    int step = is_pointer(l->ty) ? pointer_element_size(l->ty) : 1;
     int address = alloc_temp();
     int old_value = prefix ? -1 : alloc_temp();
     int new_value = alloc_temp();
@@ -816,7 +820,7 @@ Ty inc_dec(Local* l, bool increment, bool prefix) {
     emit_local(OP_LOCAL_GET, address);
     emit_i32_load();
     if (l->ty == TY_CHAR) emit(OP_I32_EXTEND8_S);
-    emit_const(1);
+    emit_const(step);
     emit(increment ? OP_I32_ADD : OP_I32_SUB);
     if (l->ty == TY_CHAR) convert(TY_INT, TY_CHAR);
     emit_local(OP_LOCAL_TEE, new_value);
@@ -828,14 +832,16 @@ Ty inc_dec(Local* l, bool increment, bool prefix) {
 Ty inc_dec_global(int index, bool increment, bool prefix) {
     Global* g = &globals[index];
     if (g->is_const) error("не можна змінювати const-змінну");
-    if (g->ty != TY_INT && g->ty != TY_CHAR) error("++/-- лише для int або char");
+    if (g->ty != TY_INT && g->ty != TY_CHAR && !is_pointer(g->ty))
+        error("++/-- лише для int, char або типізованого вказівника");
+    int step = is_pointer(g->ty) ? pointer_element_size(g->ty) : 1;
     int temp = alloc_temp();
     emit_global_get(index);
     emit_local(OP_LOCAL_SET, temp);
     if (!prefix) emit_local(OP_LOCAL_GET, temp);
     emit_const(g->address);
     emit_local(OP_LOCAL_GET, temp);
-    emit_const(1);
+    emit_const(step);
     emit(increment ? OP_I32_ADD : OP_I32_SUB);
     if (g->ty == TY_CHAR) convert(TY_INT, TY_CHAR);
     emit_i32_store();
