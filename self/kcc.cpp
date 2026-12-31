@@ -1035,6 +1035,7 @@ Ty compound_value_type(const char* op, Ty type) {
 
 Ty parse_assign();
 Ty parse_member();
+Ty array_address_expr(Ty aty, bool base_const);
 // &вираз: адреса поля замість його значення (для &s->fields[i], &o.x).
 bool member_address_only = false;
 bool at_assign_op(const Token& t);
@@ -1066,6 +1067,31 @@ void emit_reference_arg(Ty ref) {
         emit_local(OP_LOCAL_SET, address);
         emit_null_check(address);
         emit_local(OP_LOCAL_GET, address);
+        return;
+    }
+    // Посилання на поле чи елемент масиву: funcs[i].code, s->field, a[i].
+    if (cur.kind == IDENT && nxt.kind == PUNCT &&
+        (same(nxt.text, ".") || same(nxt.text, "->") || same(nxt.text, "["))) {
+        Ty got;
+        if (same(nxt.text, "[")) {
+            Local* al = find_local(cur.text);
+            int ag = al ? -1 : find_global(cur.text);
+            if (!al && ag < 0) error("змінну не оголошено");
+            Ty aty = al ? al->ty : globals[ag].ty;
+            bool aconst = al ? al->is_const : globals[ag].is_const;
+            if (!is_array(aty)) error("індекс лише для масиву");
+            advance();
+            if (al) emit_local_address(al->index); else emit_const(globals[ag].address);
+            got = array_address_expr(aty, aconst);
+        } else {
+            member_address_only = true;
+            got = parse_member();
+            member_address_only = false;
+        }
+        Ty obj = is_struct_ptr(got) ? struct_ty(struct_index(got)) : pointer_base_type(got);
+        if (obj != target) error("несумісний тип посилання");
+        if (!referent_const && is_const_pointer(got))
+            error("не можна прив'язати звичайне посилання до const-об'єкта");
         return;
     }
     if (cur.kind != IDENT || (nxt.kind == PUNCT && same(nxt.text, "(")))
@@ -1639,6 +1665,7 @@ Ty parse_member_from_address(Ty cur_ty, bool base_const) {
         return elem;
     }
     if (is_struct(cur_ty)) {
+        if (member_address_only) return struct_ptr_ty(struct_index(cur_ty));
         // fn->code = entry: ціла структура в поле через адресу ланцюжка.
         if (at_assign_op(cur)) {
             if (!same(cur.text, "=")) error("структуру можна лише присвоїти цілком");
@@ -2393,6 +2420,38 @@ void parse_decl() {
                 emit_local_address(al->index + i);
                 emit_const(0);
                 emit_i32_store();
+            }
+            if (accept("=")) {
+                // T a[N] = { e0, e1, ... }: решта елементів лишається нулями.
+                if (is_array(array_elem(aty)))
+                    error("ініціалізатор двовимірного масиву поки не підтримується");
+                if (is_struct(array_elem(aty)))
+                    error("ініціалізатор масиву структур поки не підтримується");
+                expect("{");
+                int index = 0;
+                if (!is("}")) {
+                    for (;;) {
+                        if (index >= array_count(aty))
+                            error("забагато елементів ініціалізатора масиву");
+                        Ty elem = array_elem(aty);
+                        convert(parse_assign(), elem);
+                        int temp = alloc_temp();
+                        emit_local(OP_LOCAL_SET, temp);
+                        emit_local_address(al->index);
+                        if (size_of(elem) != 1) {
+                            emit_const(index * size_of(elem));
+                            emit(OP_I32_ADD);
+                        } else if (index != 0) {
+                            emit_const(index);
+                            emit(OP_I32_ADD);
+                        }
+                        emit_local(OP_LOCAL_GET, temp);
+                        emit_field_store(elem);
+                        index++;
+                        if (!accept(",")) break;
+                    }
+                }
+                expect("}");
             }
             if (!accept(",")) break;
             continue;
