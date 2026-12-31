@@ -60,14 +60,67 @@ struct Buf {
     int cap;
 };
 
+// Обмежений пул звільнених блоків буферів компілятора. Stage 1 поки не
+// повертає delete[] у bump-купу, тому Buf сам повторно використовує char-блоки.
+const int MAX_CHAR_BUFFER_BLOCKS = 1024;
+struct CharBufferBlock {
+    char* data;
+    int capacity;
+};
+CharBufferBlock char_buffer_blocks[MAX_CHAR_BUFFER_BLOCKS];
+int char_buffer_block_count = 0;
+int char_buffer_capacity = 0;
+
+char* take_char_buffer(int required) {
+    for (int i = 0; i < char_buffer_block_count; ++i) {
+        if (char_buffer_blocks[i].data != nullptr &&
+            char_buffer_blocks[i].capacity >= required) {
+            char* data = char_buffer_blocks[i].data;
+            char_buffer_capacity = char_buffer_blocks[i].capacity;
+            char_buffer_blocks[i].data = nullptr;
+            char_buffer_blocks[i].capacity = 0;
+            return data;
+        }
+    }
+    char_buffer_capacity = required;
+    return new char[required];
+}
+
+void return_char_buffer(char* data, int capacity) {
+    if (data == nullptr) return;
+    for (int i = 0; i < char_buffer_block_count; ++i) {
+        if (char_buffer_blocks[i].data == nullptr) {
+            char_buffer_blocks[i].data = data;
+            char_buffer_blocks[i].capacity = capacity;
+            return;
+        }
+    }
+    if (char_buffer_block_count < MAX_CHAR_BUFFER_BLOCKS) {
+        char_buffer_blocks[char_buffer_block_count].data = data;
+        char_buffer_blocks[char_buffer_block_count].capacity = capacity;
+        ++char_buffer_block_count;
+        return;
+    }
+    int smallest = 0;
+    for (int i = 1; i < char_buffer_block_count; ++i) {
+        if (char_buffer_blocks[i].capacity < char_buffer_blocks[smallest].capacity)
+            smallest = i;
+    }
+    if (capacity > char_buffer_blocks[smallest].capacity) {
+        char_buffer_blocks[smallest].data = data;
+        char_buffer_blocks[smallest].capacity = capacity;
+    }
+}
+
 void buf_init(Buf& b) {
     b.cap = 256;
     b.len = 0;
-    b.data = new char[b.cap];
+    b.data = take_char_buffer(b.cap);
+    b.cap = char_buffer_capacity;
 }
 
 void buf_free(Buf& b) {
-    delete[] b.data;
+    return_char_buffer(b.data, b.cap);
     b.data = nullptr;
     b.len = 0;
     b.cap = 0;
@@ -75,11 +128,13 @@ void buf_free(Buf& b) {
 
 void buf_byte(Buf& b, int x) {
     if (b.len == b.cap) {
-        char* bigger = new char[b.cap * 2];
+        int bigger_capacity = b.cap * 2;
+        char* bigger = take_char_buffer(bigger_capacity);
+        bigger_capacity = char_buffer_capacity;
         for (int i = 0; i < b.len; ++i) bigger[i] = b.data[i];
-        delete[] b.data;
+        return_char_buffer(b.data, b.cap);
         b.data = bigger;
-        b.cap = b.cap * 2;
+        b.cap = bigger_capacity;
     }
     b.data[b.len++] = static_cast<char>(x & 0xff);
 }
