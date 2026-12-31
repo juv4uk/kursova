@@ -216,40 +216,9 @@ jobs:
           set -e
           test "$stage1_rc" -eq "$stage0_rc"
           cmp release-assets/hello-stage1.out release-assets/hello-stage0.out
-          # Діагностична спроба Stage 2: Stage 1 компілює власне джерело.
-          # Поки підмножина мови неповна, невдача не блокує перевірений Stage 1 і чернетку.
-          stage2_ok=0
-          if node tests/support/run_wasm.mjs release-assets/kcc-stage1.wasm \
-              < self/kcc.cpp > release-assets/kcc-stage2.wasm \
-              2> release-assets/kcc-stage2.log && test -s release-assets/kcc-stage2.wasm; then
-            if node tests/support/run_wasm.mjs release-assets/kcc-stage2.wasm \
-                < examples/hello.cpp > release-assets/hello-stage2.wasm && \
-               test -s release-assets/hello-stage2.wasm; then
-              set +e
-              node tests/support/run_wasm.mjs release-assets/hello-stage2.wasm \
-                > release-assets/hello-stage2.out
-              stage2_rc=$?
-              set -e
-              if [ "$stage2_rc" -eq "$stage0_rc" ] && \
-                 cmp -s release-assets/hello-stage2.out release-assets/hello-stage0.out; then
-                stage2_ok=1
-                echo "::notice::Stage 1 самостійно зібрав Stage 2; Stage 2 узгоджений зі Stage 0 на hello.cpp."
-              fi
-            fi
-          fi
-          if [ "$stage2_ok" -eq 0 ]; then
-            echo "::notice::Stage 2 ще не підтверджений; чернетка міститиме перевірений Stage 1."
-            if [ -s release-assets/kcc-stage2.log ]; then
-              sed -n '1,12p' release-assets/kcc-stage2.log
-            fi
-            rm -f release-assets/kcc-stage2.wasm release-assets/kcc-stage2.log
-          else
-            rm -f release-assets/kcc-stage2.log
-          fi
+          rm release-assets/hello-stage1.wasm release-assets/hello-stage0.wasm \
+             release-assets/hello-stage1.out release-assets/hello-stage0.out
 
-          rm -f release-assets/hello-stage1.wasm release-assets/hello-stage0.wasm \
-                release-assets/hello-stage1.out release-assets/hello-stage0.out \
-                release-assets/hello-stage2.wasm release-assets/hello-stage2.out
           test -s release-assets/kcc-stage1.wasm
           (cd release-assets && sha256sum * > SHA256SUMS)
 
