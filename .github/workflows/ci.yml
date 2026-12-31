@@ -218,6 +218,9 @@ jobs:
           tag="v${date_key}.${seconds_of_day}.${milliseconds}+${short_sha}"
           built_utc="$(date -u +'%Y-%m-%d %H:%M:%S UTC')"
           title="Курсова — збірка $built_utc ($short_sha)"
+          # Рядок ратчета самозбірки з файла цього коміта: його підставляє текст випуску.
+          ratchet_line="$(sed -n 's/^line=//p' tests/stage1-self-progress.txt | head -n 1)"
+          test -n "$ratchet_line"
           notes="Автоматична проміжна чернетка збірки main. Це НЕ підтверджена самозбірка: kcc-stage1.wasm зібрано Stage 0, а Stage 1 ще не компілює власний self/kcc.cpp.
 
           Коміт: $GITHUB_SHA
