@@ -1035,6 +1035,8 @@ void emit_runtime_error(int error_code) {
     buf_uleb(*code, static_cast<unsigned>(runtime_error));
 }
 
+void emit_br(int op, int label);
+
 void emit_heap_allocate(int byte_count_local, int pointer_local, int kind) {
     int total_local = alloc_temp();
     int cur_local = alloc_temp();
