@@ -163,6 +163,12 @@ jobs:
       actions: read
       contents: write
     steps:
+      - name: Отримати вихідний код перевіреного коміту
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
       - name: Завантажити всі файли збірки
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -180,6 +186,22 @@ jobs:
           test -s release-assets/kcc-windows-msvc.exe
           compgen -G 'release-assets/kcc-*.html' >/dev/null
 
+      - name: Зібрати stage 1 і звірити з stage 0
+        run: |
+          set -euo pipefail
+          compiler=release-assets/kcc-linux-clang
+          "$compiler" self/kcc.cpp -o release-assets/kcc-stage1.wasm
+
+          # Stage 1 мусить зібрати той самий модуль, що й stage 0.
+          node tests/support/run_wasm.mjs release-assets/kcc-stage1.wasm \
+            < examples/hello.cpp > release-assets/hello-stage1.wasm
+          "$compiler" examples/hello.cpp -o release-assets/hello-stage0.wasm
+          cmp release-assets/hello-stage1.wasm release-assets/hello-stage0.wasm
+          rm release-assets/hello-stage1.wasm release-assets/hello-stage0.wasm
+
+          test -s release-assets/kcc-stage1.wasm
+          (cd release-assets && sha256sum * > SHA256SUMS)
+
       - name: Створити або оновити чернетку релізу
         env:
           GH_TOKEN: ${{ github.token }}
@@ -192,7 +214,7 @@ jobs:
 
           Коміт: $GITHUB_SHA
 
-          У вкладеннях — виконувана програма й компілятор для Linux (GCC, Clang), Windows (MSVC), а також самодостатня HTML-сторінка kcc з WebAssembly."
+          У вкладеннях — виконувана програма й компілятор для Linux (GCC, Clang), Windows (MSVC), самодостатня HTML-сторінка kcc та kcc-stage1.wasm. Stage 1 скомпільовано stage 0; його вихід перевірено на збіг зі stage 0 для прикладу hello."
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$tag" release-assets/* --repo "$GITHUB_REPOSITORY" --clobber
             gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft --title "$title" --notes "$notes"
