@@ -6,10 +6,18 @@
 // стіна самозбірки. Воно може лише зростати: менше за базове — регресія, і
 // тест падає. Коли Stage 1 збере весь файл (код 0 і повний .wasm), друкуємо
 // SELF-COMPILE-OK і тест проходить.
-import { readFileSync, existsSync, mkdtempSync, rmSync } from "node:fs";
+import { readFileSync, existsSync, mkdtempSync, rmSync, appendFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
+function reportProgress(message) {
+  console.log(message);
+  const summaryPath = process.env.GITHUB_STEP_SUMMARY;
+  if (summaryPath) {
+    appendFileSync(summaryPath, `\n### Самозбірка Stage 1\n\n${message}\n`, "utf8");
+  }
+}
 
 const [kcc, source, baselinePath, runner] = process.argv.slice(2);
 if (!kcc || !source || !baselinePath || !runner) {
@@ -49,7 +57,7 @@ if (r.status === 0) {
     rmSync(work, { recursive: true, force: true });
     process.exit(1);
   }
-  console.log(`SELF-COMPILE-OK: Stage 1 зібрав self/kcc.cpp (${out.length} Б .wasm)`);
+  reportProgress(`SELF-COMPILE-OK: Stage 1 зібрав self/kcc.cpp (${out.length} Б .wasm)`);
   rmSync(work, { recursive: true, force: true });
   process.exit(0);
 }
@@ -94,7 +102,7 @@ if (!digits || !Number.isFinite(line)) {
   process.exit(1);
 }
 const message = out.slice(end, Math.min(out.length, end + 200)).toString("utf8").split("\n")[0].replace(/^: /, "");
-console.log(`SELF-PROGRESS: Stage 1 спиняється на рядку ${line} з ${baseline} (${message})`);
+reportProgress(`SELF-PROGRESS: Stage 1 спиняється на рядку ${line} з ${baseline} (${message})`);
 rmSync(work, { recursive: true, force: true });
 if (line < baseline) {
   console.error(`FAIL: регресія самозбірки — Stage 1 приймає лише до рядка ${line}, а база ${baseline}`);
