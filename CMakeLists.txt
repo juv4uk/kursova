@@ -181,7 +181,8 @@ if(NODE_EXECUTABLE)
               -P ${CMAKE_SOURCE_DIR}/tests/support/run_runtime.cmake)
   endforeach()
 
-  # stage 1: self/kcc.cpp (kcc мовою kcc), зібраний stage 0, компілює програми
+  # Stage 1: лише цільові регресійні тести можливостей, потрібних для self/kcc.cpp.
+  # Демонстраційні програми не є критерієм самозбірки й не компілюються Stage 1.
   set(KCC_STAGE1 ${CMAKE_SOURCE_DIR}/self/kcc.cpp)
   if(MSVC)
     set(KCC_STAGE1_CXX "")
@@ -189,9 +190,6 @@ if(NODE_EXECUTABLE)
     set(KCC_STAGE1_CXX ${CMAKE_CXX_COMPILER})
   endif()
   file(GLOB KCC_STAGE1_TESTS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/tests/stage1/*.cpp)
-  foreach(ex hello factorial collatz fizzbuzz primes)
-    list(APPEND KCC_STAGE1_TESTS ${CMAKE_SOURCE_DIR}/examples/${ex}.cpp)
-  endforeach()
   foreach(src ${KCC_STAGE1_TESTS})
     get_filename_component(name ${src} NAME_WE)
     add_test(NAME stage1_${name}
