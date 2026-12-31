@@ -1,4 +1,4 @@
-// char: signed 8-bit narrowing, postfix increment, compound assignment and return.
+// char: звуження до знакового 8-бітного значення, інкремент і складене присвоєння.
 extern "C" void print_i32(int value);
 
 char next_char(char value) {
