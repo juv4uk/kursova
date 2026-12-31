@@ -71,7 +71,7 @@ jobs:
         run: |
           if [ -x build/kursova ]; then ./build/kursova; else ./build/Debug/kursova.exe; fi
 
-      - name: Підготувати виконувані файли для чернетки релізу
+      - name: Підготувати виконувані файли для релізу
         env:
           ASSET: ${{ matrix.asset }}
         run: |
@@ -161,7 +161,7 @@ jobs:
           if-no-files-found: error
 
   publish-draft:
-    name: Чернетка релізу
+    name: Реліз
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [build-test, browser-page]
     runs-on: ubuntu-24.04
@@ -204,7 +204,7 @@ jobs:
           test -s release-assets/kcc-stage1.wasm
           (cd release-assets && sha256sum * > SHA256SUMS)
 
-      - name: Створити або оновити чернетку релізу
+      - name: Опублікувати реліз
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -218,11 +218,11 @@ jobs:
           tag="v${date_key}.${seconds_of_day}.${milliseconds}+${short_sha}"
           built_utc="$(date -u +'%Y-%m-%d %H:%M:%S UTC')"
           title="Курсова — збірка $built_utc ($short_sha)"
-          notes="Автоматична проміжна чернетка збірки main. Це НЕ підтверджена самозбірка: kcc-stage1.wasm зібрано Stage 0, а Stage 1 ще не компілює власний self/kcc.cpp.
+          notes="Автоматичний випуск збірки main. Це НЕ підтверджена самозбірка: kcc-stage1.wasm зібрано Stage 0, а Stage 1 ще не компілює власний self/kcc.cpp.
 
           Коміт: $GITHUB_SHA
 
-          У вкладеннях — виконувана програма й компілятор для Linux (GCC, Clang), Windows (MSVC), самодостатня HTML-сторінка kcc, початковий kcc-stage1.wasm, зібраний Stage 0, і SHA256SUMS. Stage 1 має типізовані int*, bool*, char*, nullptr, адресацію скалярів через &, читання й запис через *, кадри локальних значень, арифметику вказівників, іменовані enum, обмежений switch, 32-бітний unsigned, static_cast, побітові операції, const-кваліфіковані типи, struct із полями й доступом через . і ->, індексацію p[i], new[] і delete[]. Посилання T& і const T& (зокрема на структури) вже є. Ратчет самозбірки — Stage 1 приймає self/kcc.cpp до рядка 79; наступна стіна — індексація поля-вказівника й цілі присвоєння (b.data[b.len++]), далі поля-масиви в структурах, рядкові літерали й решта конструкцій."
+          У вкладеннях — виконувана програма й компілятор для Linux (GCC, Clang), Windows (MSVC), самодостатня HTML-сторінка kcc, початковий kcc-stage1.wasm, зібраний Stage 0, і SHA256SUMS. Stage 1 має типізовані int*, bool*, char*, nullptr, адресацію скалярів через &, читання й запис через *, кадри локальних значень, арифметику вказівників, іменовані enum, обмежений switch, 32-бітний unsigned, static_cast, побітові операції, const-кваліфіковані типи, struct із полями й доступом через . і ->, індексацію p[i], new[] і delete[]. Посилання T& і const T& (зокрема на структури) вже є. Ратчет самозбірки — Stage 1 приймає self/kcc.cpp до рядка 84; наступна стіна — постфіксний ++ у виразі індексу (b.data[b.len++]), далі поля-масиви в структурах, рядкові літерали й решта конструкцій."
           # GITHUB_TOKEN створює реліз для коміта, чий workflow ще чинний на main.
           # Тому застарілий прогін пропускаємо лише тоді, коли .github/workflows/ci.yml
           # на main інший; якщо файл той самий, чернетка для перевіреного коміта виходить.
@@ -231,14 +231,14 @@ jobs:
             here="$(gh api "repos/$GITHUB_REPOSITORY/contents/.github/workflows/ci.yml?ref=$GITHUB_SHA" --jq '.sha')"
             there="$(gh api "repos/$GITHUB_REPOSITORY/contents/.github/workflows/ci.yml?ref=$current_main" --jq '.sha')"
             if [[ -z "$here" || "$here" != "$there" ]]; then
-              echo "::notice::Чернетку пропущено: перевірений коміт $GITHUB_SHA застарів, а workflow на main інший ($current_main)."
+              echo "::notice::Випуск пропущено: перевірений коміт $GITHUB_SHA застарів, а workflow на main інший ($current_main)."
               exit 0
             fi
           fi
 
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$tag" release-assets/* --repo "$GITHUB_REPOSITORY" --clobber
-            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft --title "$title" --notes "$notes"
+            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --title "$title" --notes "$notes"
           else
-            gh release create "$tag" release-assets/* --repo "$GITHUB_REPOSITORY" --draft --title "$title" --notes "$notes" --target "$GITHUB_SHA"
+            gh release create "$tag" release-assets/* --repo "$GITHUB_REPOSITORY" --title "$title" --notes "$notes" --target "$GITHUB_SHA"
           fi
