@@ -5,6 +5,11 @@ on:
   push:
   pull_request:
 
+# На кожну гілку лишаємо тільки найновіший прогін CI.
+concurrency:
+  group: kursova-ci-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
