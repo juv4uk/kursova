@@ -1854,6 +1854,38 @@ Ty parse_or() {
     return t;
 }
 
+// c ? a : b: умова обчислюється один раз, гілки лишають на стеку i32.
+// Тип результату — спільний для обох гілок: числа стають int (bool, якщо
+// обидві bool), вказівники мусять мати ту саму базу; nullptr підходить до
+// будь-якого вказівника.
+Ty parse_conditional() {
+    Ty cond = parse_or();
+    if (!accept("?")) return cond;
+    to_bool(cond);
+    open_block(OP_IF, BLOCK_I32);
+    Ty then_type = parse_assign();
+    expect(":");
+    emit(OP_ELSE);
+    Ty else_type = parse_assign();
+    close_block();
+    if (then_type == TY_VOID || else_type == TY_VOID)
+        error("гілка ?: не має значення");
+    if (is_pointer(then_type) || is_pointer(else_type)) {
+        if (then_type == TY_NULLPTR && is_pointer(else_type)) return else_type;
+        if (else_type == TY_NULLPTR && is_pointer(then_type)) return then_type;
+        if (!is_pointer(then_type) || !is_pointer(else_type) ||
+            !compatible_pointer_types(then_type, else_type))
+            error("гілки ?: мають несумісні типи вказівників");
+        if (is_const_pointer(then_type) || is_const_pointer(else_type))
+            return make_pointer_type(pointer_base_type(then_type), true);
+        return then_type;
+    }
+    if (then_type == TY_NULLPTR || else_type == TY_NULLPTR) return TY_NULLPTR;
+    if (then_type == TY_BOOL && else_type == TY_BOOL) return TY_BOOL;
+    if (then_type == TY_UINT || else_type == TY_UINT) return TY_UINT;
+    return TY_INT;
+}
+
 bool at_assign_op(const Token& t) {
     if (t.kind != PUNCT) return false;
     return same(t.text, "=") || same(t.text, "+=") || same(t.text, "-=") || same(t.text, "*=") ||
@@ -1980,7 +2012,7 @@ Ty parse_assign() {
         }
         error("змінну не оголошено");
     }
-    return parse_or();
+    return parse_conditional();
 }
 
 void parse_expr_stmt() {
