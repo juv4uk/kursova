@@ -7,9 +7,10 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 option(KURSOVA_SANITIZE "Build with AddressSanitizer and UBSan" OFF)
+option(KCC_PLAYGROUND "Зібрати сам kcc у wasm32 і сторінку-пісочницю для телефона" ON)
 
 if(MSVC)
-  add_compile_options(/W4)
+  add_compile_options(/W4 /utf-8)
 else()
   add_compile_options(-Wall -Wextra -Wpedantic)
   if(KURSOVA_SANITIZE)
@@ -18,17 +19,92 @@ else()
   endif()
 endif()
 
-enable_testing()
-
-# Усе з src/, крім main.cpp, іде в бібліотеку, щоб тести її теж бачили.
+# ---- бібліотека: усе з src/, крім драйверів, щоб тести її теж бачили ----
 file(GLOB KURSOVA_LIB_SOURCES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/*.cpp)
-list(REMOVE_ITEM KURSOVA_LIB_SOURCES ${CMAKE_SOURCE_DIR}/src/main.cpp)
+list(REMOVE_ITEM KURSOVA_LIB_SOURCES
+  ${CMAKE_SOURCE_DIR}/src/main.cpp
+  ${CMAKE_SOURCE_DIR}/src/kcc_main.cpp)
 add_library(kursova_lib STATIC ${KURSOVA_LIB_SOURCES})
 target_include_directories(kursova_lib PUBLIC ${CMAKE_SOURCE_DIR}/src)
 
+# приклад до теми №29
 add_executable(kursova ${CMAKE_SOURCE_DIR}/src/main.cpp)
 target_link_libraries(kursova PRIVATE kursova_lib)
 
+# компілятор kcc: підмножина C++ -> WebAssembly
+add_executable(kcc ${CMAKE_SOURCE_DIR}/src/kcc_main.cpp)
+target_link_libraries(kcc PRIVATE kursova_lib)
+
+# те, що потрібно компілятору в збірці під wasm32 (без драйвера й сторінок)
+set(KCC_CORE_SOURCES
+  src/arena.cpp
+  src/chunk_arena.cpp
+  src/diag.cpp
+  src/lexer.cpp
+  src/symtab.cpp
+  src/parser.cpp
+  src/wasm_backend.cpp
+  src/compiler.cpp
+)
+file(GLOB KCC_EXAMPLES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/examples/*.cpp)
+
+# ---- сторінки з окремими програмами: build/pages/<приклад>.html ----
+set(KCC_PAGES)
+foreach(ex ${KCC_EXAMPLES})
+  get_filename_component(name ${ex} NAME_WE)
+  set(page ${CMAKE_BINARY_DIR}/pages/${name}.html)
+  add_custom_command(OUTPUT ${page}
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/pages
+    COMMAND kcc ${ex} --html -o ${page}
+    DEPENDS kcc ${ex}
+    COMMENT "Сторінка ${name}.html")
+  list(APPEND KCC_PAGES ${page})
+endforeach()
+add_custom_target(pages ALL DEPENDS ${KCC_PAGES})
+
+# ---- пісочниця: сам kcc, зібраний у wasm32, усередині однієї HTML ----
+if(KCC_PLAYGROUND)
+  find_program(KCC_WASM_CXX NAMES clang++-18 clang++)
+  set(KCC_WASM_OK OFF)
+  if(KCC_WASM_CXX)
+    set(probe_dir ${CMAKE_BINARY_DIR}/wasm-probe)
+    file(WRITE ${probe_dir}/probe.cpp "#include <string>\nint f(int n){ return (int)std::to_string(n).size(); }\n")
+    execute_process(
+      COMMAND ${KCC_WASM_CXX} --target=wasm32-wasi -fno-exceptions -c ${probe_dir}/probe.cpp -o ${probe_dir}/probe.o
+      RESULT_VARIABLE probe_rc OUTPUT_QUIET ERROR_QUIET)
+    if(probe_rc EQUAL 0)
+      set(KCC_WASM_OK ON)
+    endif()
+  endif()
+
+  if(KCC_WASM_OK)
+    message(STATUS "kcc: пісочниця ввімкнена (${KCC_WASM_CXX} --target=wasm32-wasi)")
+    set(KCC_WASM_SOURCES ${KCC_CORE_SOURCES} src/wasm/wasm_api.cpp)
+    list(TRANSFORM KCC_WASM_SOURCES PREPEND ${CMAKE_SOURCE_DIR}/)
+    file(GLOB KCC_HEADERS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/*.hpp)
+    set(KCC_COMPILER_WASM ${CMAKE_BINARY_DIR}/kcc-compiler.wasm)
+    add_custom_command(OUTPUT ${KCC_COMPILER_WASM}
+      COMMAND ${KCC_WASM_CXX} --target=wasm32-wasi -std=c++17 -O2 -fno-exceptions
+              -DKCC_NO_EXCEPTIONS -DNDEBUG -mexec-model=reactor
+              -I${CMAKE_SOURCE_DIR}/src ${KCC_WASM_SOURCES}
+              -Wl,--strip-all -o ${KCC_COMPILER_WASM}
+      DEPENDS ${KCC_WASM_SOURCES} ${KCC_HEADERS}
+      COMMENT "Збираю сам kcc у WebAssembly")
+    set(KCC_PLAYGROUND_HTML ${CMAKE_BINARY_DIR}/kcc-playground.html)
+    add_custom_command(OUTPUT ${KCC_PLAYGROUND_HTML}
+      COMMAND kcc --playground ${KCC_PLAYGROUND_HTML} --compiler-wasm ${KCC_COMPILER_WASM} ${KCC_EXAMPLES}
+      DEPENDS kcc ${KCC_COMPILER_WASM} ${KCC_EXAMPLES}
+      COMMENT "Сторінка-пісочниця kcc-playground.html")
+    add_custom_target(playground ALL DEPENDS ${KCC_PLAYGROUND_HTML})
+  else()
+    message(STATUS "kcc: пісочниця вимкнена — немає clang з wasm32-wasi (wasi-libc, libc++ для wasm32)")
+  endif()
+endif()
+
+# ---- тести ----
+enable_testing()
+
+# модульні тести: tests/*.cpp
 file(GLOB KURSOVA_TESTS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/tests/*.cpp)
 foreach(test_src ${KURSOVA_TESTS})
   get_filename_component(test_name ${test_src} NAME_WE)
@@ -36,3 +112,56 @@ foreach(test_src ${KURSOVA_TESTS})
   target_link_libraries(${test_name} PRIVATE kursova_lib)
   add_test(NAME ${test_name} COMMAND ${test_name})
 endforeach()
+
+# помилки компіляції: tests/errors/*.cpp з рядком "// expect-error: ..."
+file(GLOB KCC_ERROR_TESTS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/tests/errors/*.cpp)
+foreach(src ${KCC_ERROR_TESTS})
+  get_filename_component(name ${src} NAME_WE)
+  add_test(NAME error_${name}
+    COMMAND ${CMAKE_COMMAND} -DKCC=$<TARGET_FILE:kcc> -DSRC=${src}
+            -DWORK=${CMAKE_BINARY_DIR}/test-work/error_${name}
+            -P ${CMAKE_SOURCE_DIR}/tests/support/run_error.cmake)
+endforeach()
+
+# програми: kcc -> .wasm -> node, а еталон — та сама програма через системний C++
+# (еталон збираємо в стилі gcc/clang, тож під MSVC ці тести пропускаємо)
+find_program(NODE_EXECUTABLE NAMES node nodejs)
+file(GLOB KCC_PROGRAM_TESTS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/tests/programs/*.cpp)
+if(NODE_EXECUTABLE)
+  if(MSVC)
+    set(KCC_ORACLE_PROGRAMS)
+  else()
+    set(KCC_ORACLE_PROGRAMS ${KCC_EXAMPLES} ${KCC_PROGRAM_TESTS})
+  endif()
+  foreach(src ${KCC_ORACLE_PROGRAMS})
+    get_filename_component(name ${src} NAME_WE)
+    add_test(NAME program_${name}
+      COMMAND ${CMAKE_COMMAND} -DKCC=$<TARGET_FILE:kcc> -DNODE=${NODE_EXECUTABLE}
+              -DCXX=${CMAKE_CXX_COMPILER} -DSRC=${src}
+              -DRUNTIME=${CMAKE_SOURCE_DIR}/tests/support/native_runtime.cpp
+              -DRUNNER=${CMAKE_SOURCE_DIR}/tests/support/run_wasm.mjs
+              -DWORK=${CMAKE_BINARY_DIR}/test-work/program_${name}
+              -P ${CMAKE_SOURCE_DIR}/tests/support/run_program.cmake)
+  endforeach()
+  # JS самих сторінок під node з підробкою DOM
+  set(KCC_CHECK_PAGE ${CMAKE_SOURCE_DIR}/tests/support/check_page.mjs)
+  if(EXISTS ${CMAKE_SOURCE_DIR}/examples/primes.cpp)
+    add_test(NAME page_primes
+      COMMAND ${NODE_EXECUTABLE} ${KCC_CHECK_PAGE} ${CMAKE_BINARY_DIR}/pages/primes.html "main повернула 25")
+  endif()
+  if(KCC_PLAYGROUND AND KCC_WASM_OK)
+    add_test(NAME page_playground_run
+      COMMAND ${NODE_EXECUTABLE} ${KCC_CHECK_PAGE} ${KCC_PLAYGROUND_HTML} "66\nmain повернула 7"
+              "extern \"C\" void print_i32(int v);\nint main() { int s = 0; for (int i = 0; i < 4; ++i) s += i; print_i32(s * 11); return s + 1; }")
+    add_test(NAME page_playground_error
+      COMMAND ${NODE_EXECUTABLE} ${KCC_CHECK_PAGE} ${KCC_PLAYGROUND_HTML} "Рядок 1, колонка 21: 'y' не оголошено"
+              "int main() { return y; }")
+    # kcc, зібраний у wasm, має давати байт-у-байт той самий модуль, що й рідний
+    add_test(NAME playground_compiler
+      COMMAND ${NODE_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/support/check_playground.mjs
+              ${KCC_COMPILER_WASM} $<TARGET_FILE:kcc> ${CMAKE_BINARY_DIR}/test-work/playground
+              ${KCC_EXAMPLES} ${KCC_PROGRAM_TESTS} ${KCC_ERROR_TESTS})
+  endif()
+else()
+  message(STATUS "kcc: node не знайдено — тести програм пропущено")
+endif()

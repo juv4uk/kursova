@@ -25,7 +25,12 @@ Arena& Arena::operator=(Arena&& other) noexcept {
 
 void* Arena::alloc(std::size_t size, std::size_t align) {
     if (align == 0 || (align & (align - 1)) != 0) {
+#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
         throw std::invalid_argument("Arena::alloc: align must be a power of two");
+#else
+        // Збірка без винятків (kcc у WebAssembly): одразу пастка.
+        __builtin_trap();
+#endif
     }
     if (buffer_ == nullptr) {
         return nullptr;
