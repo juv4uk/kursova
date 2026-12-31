@@ -1212,6 +1212,10 @@ void write_module() {
 }
 
 int main() {
+    // Stage 0 додає цей прихований імпорт у кожен модуль, навіть без виклику.
+    Ty runtime_error_params[1] = { TY_INT };
+    declare_func("kcc_runtime_error", TY_VOID, 1, runtime_error_params, true);
+
     lx.ch = ' ';
     lx.ahead = getchar();
     lx.line = 1;
