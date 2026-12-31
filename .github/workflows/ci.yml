@@ -201,12 +201,20 @@ jobs:
         run: |
           set -euo pipefail
           compiler=release-assets/kcc-linux-clang
-          # Це лише початковий компілятор: самокомпіляція ще не реалізована.
           # download-artifact розпаковує архів без виконувального біта.
           chmod +x "$compiler"
           "$compiler" self/kcc.cpp -o release-assets/kcc-stage1.wasm
           test -s release-assets/kcc-stage1.wasm
           (cd release-assets && sha256sum * > SHA256SUMS)
+
+      - name: Перевірити ланцюг самозбірки релізним kcc
+        run: |
+          set -euo pipefail
+          # Той самий ланцюг, що й у CTest, але на файлі, який отримає користувач:
+          # Stage 0 (kcc-linux-clang) -> Stage 1 -> Stage 2 -> Stage 3,
+          # Stage 2 == Stage 3 байт у байт. Не пройшло — випуску немає.
+          node tests/support/check_self_compile.mjs release-assets/kcc-linux-clang \
+            self/kcc.cpp tests/support/run_wasm.mjs examples/hello.cpp tests/stage1
 
       - name: Опублікувати реліз
         env:

@@ -291,11 +291,14 @@ WebAssembly. Унікальні рядки зберігаються в пулі;
 проходить ланцюг Stage 0 → Stage 1 → Stage 2 → Stage 3: Stage 0 збирає
 `self/kcc.cpp` у `kcc-stage1.wasm`, Stage 1 збирає той самий файл у Stage 2,
 Stage 2 — у Stage 3; Stage 2 і Stage 3 мусять збігтися байт у байт, а Stage 2
-на `examples/hello.cpp` — дати той самий вивід і код, що Stage 0. Поки Stage 1
-не приймає весь `self/kcc.cpp`, тест не падає: друкує
-`SELF-COMPILE-NOT-YET: Stage 1 не збирає self/kcc.cpp (код 1): self: рядок N: …`
-і виходить з кодом 0 — тож CI показує поточну стіну й автоматично перевірить
-нерухому точку, щойно вона впаде.
+на `examples/hello.cpp` — дати той самий вивід і код, що Stage 0. Поблажливого
+шляху більше немає: якщо Stage 1 не збирає `self/kcc.cpp`, це FAIL (раніше
+тест друкував `SELF-COMPILE-NOT-YET` і виходив з кодом 0).
+
+**Той самий ланцюг на релізному файлі.** Job `publish-draft` після збірки
+`kcc-stage1.wasm` проганяє `check_self_compile.mjs` з `release-assets/kcc-linux-clang`
+— тобто перевіряє нерухому точку на тому виконуваному файлі, який отримує
+користувач, а не лише на збірці CI. Не пройшло — випуску немає.
 
 
 ## Обов'язкові задачі Stage 1

@@ -5,10 +5,9 @@
 //   Stage 2 збирає його ж у kcc-stage3.wasm;
 //   Stage 2 і Stage 3 мусять збігтися байт у байт (нерухома точка).
 //
-// Поки Stage 1 не приймає весь self/kcc.cpp (є ратчет stage1_self_progress),
-// тест не падає: він друкує SELF-COMPILE-NOT-YET із кодом і текстом відмови
-// Stage 1 і виходить з кодом 0. Як тільки Stage 1 збере весь файл, тест
-// перевіряє вже справжній ланцюг до Stage 3.
+// Самозбірку досягнуто (31.12.2026), тож поблажливого шляху більше немає:
+// якщо Stage 1 не збирає self/kcc.cpp, це FAIL. Тест проходить ланцюг до
+// Stage 3 і вимагає Stage 2 == Stage 3 байт у байт.
 import { readFileSync, existsSync, readdirSync, mkdtempSync, rmSync, appendFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
@@ -65,9 +64,9 @@ if (s0.status !== 0 || !existsSync(stage1)) {
 // Stage 1 -> Stage 2
 const r1 = spawnSync(process.execPath, [runner, stage1], { input: sourceText, maxBuffer: 64 * 1024 * 1024 });
 if (r1.status !== 0) {
-  report(`SELF-COMPILE-NOT-YET: Stage 1 не збирає self/kcc.cpp (код ${r1.status}): ${describeFailure(r1.stdout || Buffer.alloc(0))}`);
+  console.error(`FAIL: Stage 1 не збирає self/kcc.cpp (код ${r1.status}): ${describeFailure(r1.stdout || Buffer.alloc(0))}`);
   cleanup();
-  process.exit(0);
+  process.exit(1);
 }
 const stage2Bytes = r1.stdout || Buffer.alloc(0);
 if (stage2Bytes.length < 8 || stage2Bytes.readUInt32LE(0) !== 0x6d736100) {
