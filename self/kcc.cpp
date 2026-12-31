@@ -368,9 +368,13 @@ enum Ty {
 // окремий діапазон. Так тип лишається одним значенням Ty, як і решта.
 const int TY_STRUCT_BASE = 100;
 const int TY_STRUCT_PTR_BASE = 200;
+const int TY_STRUCT_REF_BASE = 300;        // T& для структури
+const int TY_CONST_STRUCT_REF_BASE = 400;  // const T& для структури
 
 bool is_struct(Ty t) { return t >= TY_STRUCT_BASE && t < TY_STRUCT_PTR_BASE; }
-bool is_struct_ptr(Ty t) { return t >= TY_STRUCT_PTR_BASE; }
+bool is_struct_ptr(Ty t) { return t >= TY_STRUCT_PTR_BASE && t < TY_STRUCT_REF_BASE; }
+bool is_struct_ref(Ty t) { return t >= TY_STRUCT_REF_BASE && t < TY_CONST_STRUCT_REF_BASE; }
+bool is_const_struct_ref(Ty t) { return t >= TY_CONST_STRUCT_REF_BASE; }
 
 Ty struct_ptr_ty(int i);
 int struct_index(Ty t);
@@ -378,12 +382,13 @@ int struct_index(Ty t);
 bool is_reference(Ty t) {
     return t == TY_INT_REF || t == TY_UINT_REF || t == TY_BOOL_REF || t == TY_CHAR_REF ||
            t == TY_CONST_INT_REF || t == TY_CONST_UINT_REF ||
-           t == TY_CONST_BOOL_REF || t == TY_CONST_CHAR_REF;
+           t == TY_CONST_BOOL_REF || t == TY_CONST_CHAR_REF ||
+           is_struct_ref(t) || is_const_struct_ref(t);
 }
 
 bool is_const_reference(Ty t) {
     return t == TY_CONST_INT_REF || t == TY_CONST_UINT_REF ||
-           t == TY_CONST_BOOL_REF || t == TY_CONST_CHAR_REF;
+           t == TY_CONST_BOOL_REF || t == TY_CONST_CHAR_REF || is_const_struct_ref(t);
 }
 
 Ty ref_target(Ty t) {
@@ -391,6 +396,8 @@ Ty ref_target(Ty t) {
     if (t == TY_UINT_REF || t == TY_CONST_UINT_REF) return TY_UINT;
     if (t == TY_BOOL_REF || t == TY_CONST_BOOL_REF) return TY_BOOL;
     if (t == TY_CHAR_REF || t == TY_CONST_CHAR_REF) return TY_CHAR;
+    if (is_struct_ref(t)) return static_cast<Ty>(TY_STRUCT_BASE + (t - TY_STRUCT_REF_BASE));
+    if (is_const_struct_ref(t)) return static_cast<Ty>(TY_STRUCT_BASE + (t - TY_CONST_STRUCT_REF_BASE));
     return TY_VOID;
 }
 
@@ -399,6 +406,10 @@ Ty ref_of(Ty base, bool referent_const) {
     if (base == TY_UINT) return referent_const ? TY_CONST_UINT_REF : TY_UINT_REF;
     if (base == TY_BOOL) return referent_const ? TY_CONST_BOOL_REF : TY_BOOL_REF;
     if (base == TY_CHAR) return referent_const ? TY_CONST_CHAR_REF : TY_CHAR_REF;
+    if (is_struct(base)) {
+        if (referent_const) return static_cast<Ty>(TY_CONST_STRUCT_REF_BASE + (base - TY_STRUCT_BASE));
+        return static_cast<Ty>(TY_STRUCT_REF_BASE + (base - TY_STRUCT_BASE));
+    }
     if (base == TY_VOID) error("посилання на void не підтримується");
     error("такий тип у посиланні поки не підтримується");
     return TY_VOID;
@@ -1310,12 +1321,21 @@ Ty parse_member() {
     copy_str(name, cur.text, MAX_TEXT);
     advance();
     Ty cur_ty;
+    bool base_const = false;
     Local* l = find_local(name);
     if (l) {
-        if (!is_struct(l->ty) && !is_struct_ptr(l->ty))
-            error("поле лише в структури або вказівника на структуру");
-        emit_local_address(l->index);
-        cur_ty = l->ty;
+        if (is_struct_ref(l->ty) || is_const_struct_ref(l->ty)) {
+            base_const = is_const_struct_ref(l->ty);
+            emit_local_address(l->index);
+            emit_i32_load();  // адреса об'єкта, на який указує посилання
+            cur_ty = ref_target(l->ty);
+        } else {
+            if (!is_struct(l->ty) && !is_struct_ptr(l->ty))
+                error("поле лише в структури або вказівника на структуру");
+            emit_local_address(l->index);
+            cur_ty = l->ty;
+            if (l->is_const) base_const = true;
+        }
     } else {
         int g = find_global(name);
         if (g < 0) error("змінну не оголошено");
@@ -1323,6 +1343,7 @@ Ty parse_member() {
             error("поле лише в структури або вказівника на структуру");
         emit_const(globals[g].address);
         cur_ty = globals[g].ty;
+        if (globals[g].is_const) base_const = true;
     }
     for (;;) {
         if (accept(".")) {
@@ -1352,6 +1373,7 @@ Ty parse_member() {
     }
     if (is_struct(cur_ty)) error("структура за значенням поки не підтримується");
     if (at_assign_op(cur)) {
+        if (base_const) error("не можна змінювати поле const-структури");
         char operation[MAX_TEXT];
         copy_str(operation, cur.text, MAX_TEXT);
         bool plain = same(operation, "=");

@@ -1,8 +1,8 @@
-// stage1-error: такий тип у посиланні поки не підтримується
+// stage1-error: несумісний тип посилання
 struct Buf { int len; };
 void grow(Buf& b) { b.len = 1; }
 int main() {
-    Buf b;
-    grow(b);
+    int x = 1;
+    grow(x);
     return 0;
 }
