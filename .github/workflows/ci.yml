@@ -196,6 +196,8 @@ jobs:
         run: |
           set -euo pipefail
           compiler=release-assets/kcc-linux-clang
+          # download-artifact розпаковує архів без виконувального біта.
+          chmod +x "$compiler"
           "$compiler" self/kcc.cpp -o release-assets/kcc-stage1.wasm
 
           # Stage 1 мусить зібрати той самий модуль, що й stage 0.
