@@ -410,7 +410,7 @@ void close_scope() {
     scope_depth--;
 }
 
-bool at_type() { return is("int") || is("bool") || is("void"); }
+bool at_type() { return is("int") || is("bool") || is("char") || is("void"); }
 
 Ty parse_type() {
     if (accept("int")) return TY_INT;
