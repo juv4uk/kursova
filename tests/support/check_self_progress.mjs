@@ -1,0 +1,92 @@
+// Міра самозбірки: до якого рядка Stage 1 приймає власний self/kcc.cpp.
+//
+// Stage 1 (self/kcc.cpp, зібраний Stage 0 у kcc-stage1.wasm) читає джерело з
+// вводу й пише .wasm на вивід. Поки він не приймає весь self/kcc.cpp, вивід
+// обривається текстом помилки "self: рядок N: …". Число N — це і є поточна
+// стіна самозбірки. Воно може лише зростати: менше за базове — регресія, і
+// тест падає. Коли Stage 1 збере весь файл (код 0 і повний .wasm), друкуємо
+// SELF-COMPILE-OK і тест проходить.
+import { readFileSync, writeFileSync, mkdtempSync, rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const [stage1, source, baselinePath, runner] = process.argv.slice(2);
+if (!stage1 || !source || !baselinePath || !runner) {
+  console.error("вжиток: check_self_progress.mjs <kcc-stage1.wasm> <self/kcc.cpp> <база.txt> <run_wasm.mjs>");
+  process.exit(2);
+}
+
+const baselineText = readFileSync(baselinePath, "utf8");
+const baselineMatch = baselineText.match(/^\s*line\s*=\s*(\d+)/m);
+if (!baselineMatch) {
+  console.error(`FAIL: у ${baselinePath} немає рядка "line=N"`);
+  process.exit(1);
+}
+const baseline = Number(baselineMatch[1]);
+
+const work = mkdtempSync(join(tmpdir(), "kcc-self-progress-"));
+const outPath = join(work, "self.wasm");
+const r = spawnSync(process.execPath, [runner, stage1], {
+  input: readFileSync(source),
+  maxBuffer: 64 * 1024 * 1024,
+});
+try {
+  writeFileSync(outPath, r.stdout || Buffer.alloc(0));
+} catch (e) {
+  rmSync(work, { recursive: true, force: true });
+  throw e;
+}
+const out = r.stdout || Buffer.alloc(0);
+
+if (r.status === 0) {
+  // Stage 1 прийняв увесь self/kcc.cpp і віддав .wasm: стіни більше немає.
+  if (out.length < 8 || out.readUInt32LE(0) !== 0x6d736100) {
+    console.error(`FAIL: Stage 1 завершився з кодом 0, але вивід не .wasm (${out.length} Б)`);
+    rmSync(work, { recursive: true, force: true });
+    process.exit(1);
+  }
+  console.log(`SELF-COMPILE-OK: Stage 1 зібрав self/kcc.cpp (${out.length} Б .wasm)`);
+  rmSync(work, { recursive: true, force: true });
+  process.exit(0);
+}
+
+// Останнє "self: рядок N" у виводі — та сама діагностика Stage 1.
+const marker = Buffer.from("self: рядок ", "utf8");
+let at = -1;
+let from = 0;
+for (;;) {
+  const i = out.indexOf(marker, from);
+  if (i < 0) break;
+  at = i;
+  from = i + marker.length;
+}
+if (at < 0) {
+  const tail = out.slice(Math.max(0, out.length - 300)).toString("utf8");
+  console.error(`FAIL: Stage 1 спинився з кодом ${r.status}, але рядка "self: рядок N" у виводі немає:\n${tail}`);
+  rmSync(work, { recursive: true, force: true });
+  process.exit(1);
+}
+let end = at + marker.length;
+let digits = "";
+while (end < out.length && out[end] >= 0x30 && out[end] <= 0x39) {
+  digits += String.fromCharCode(out[end]);
+  end++;
+}
+const line = Number(digits);
+if (!digits || !Number.isFinite(line)) {
+  console.error("FAIL: не вдалося прочитати номер рядка з діагностики Stage 1");
+  rmSync(work, { recursive: true, force: true });
+  process.exit(1);
+}
+const message = out.slice(end, Math.min(out.length, end + 200)).toString("utf8").split("\n")[0].replace(/^: /, "");
+console.log(`SELF-PROGRESS: Stage 1 спиняється на рядку ${line} з ${baseline} (${message})`);
+rmSync(work, { recursive: true, force: true });
+if (line < baseline) {
+  console.error(`FAIL: регресія самозбірки — Stage 1 приймає лише до рядка ${line}, а база ${baseline}`);
+  process.exit(1);
+}
+if (line > baseline) {
+  console.log(`ПРОГРЕС: рядок ${line} > бази ${baseline}; онови ${baselinePath} (line=${line})`);
+}
+process.exit(0);

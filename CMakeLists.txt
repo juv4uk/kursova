@@ -200,6 +200,13 @@ if(NODE_EXECUTABLE)
               -P ${CMAKE_SOURCE_DIR}/tests/support/run_stage1.cmake)
   endforeach()
 
+  # Міра самозбірки: до якого рядка self/kcc.cpp Stage 1 доходить без відмови.
+  # Число в tests/stage1-self-progress.txt може лише зростати (ратчет).
+  add_test(NAME stage1_self_progress
+    COMMAND ${NODE_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/support/check_self_progress.mjs
+            ${KCC_STAGE1_WASM} ${KCC_STAGE1} ${CMAKE_SOURCE_DIR}/tests/stage1-self-progress.txt
+            ${CMAKE_SOURCE_DIR}/tests/support/run_wasm.mjs)
+
   # JS самих сторінок під node з підробкою DOM
   set(KCC_CHECK_PAGE ${CMAKE_SOURCE_DIR}/tests/support/check_page.mjs)
   if(EXISTS ${CMAKE_SOURCE_DIR}/examples/primes.cpp)

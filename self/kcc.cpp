@@ -1227,6 +1227,22 @@ Ty parse_assign() {
             int op = compound_op(operation, l->ty);
             advance();
             int value_temp = alloc_temp();
+            if (!plain && is_pointer(l->ty)) {
+                // p += n / p -= n: крок масштабується розміром елемента.
+                if (!same(operation, "+=") && !same(operation, "-="))
+                    error("з вказівником можна лише += і -=");
+                emit_local_load(l->index, l->ty);
+                convert(parse_assign(), TY_INT);
+                emit_const(pointer_element_size(l->ty));
+                emit(OP_I32_MUL);
+                emit(op);
+                emit_local(OP_LOCAL_SET, value_temp);
+                emit_local_address(l->index);
+                emit_local(OP_LOCAL_GET, value_temp);
+                emit_i32_store();
+                emit_local(OP_LOCAL_GET, value_temp);
+                return l->ty;
+            }
             if (!plain) {
                 if (l->ty != TY_INT && l->ty != TY_UINT && l->ty != TY_CHAR)
                     error("складене присвоєння підтримує лише int, unsigned і char");
@@ -1254,6 +1270,19 @@ Ty parse_assign() {
             bool plain = same(operation, "=");
             int op = compound_op(operation, v->ty);
             advance();
+            if (!plain && is_pointer(v->ty)) {
+                if (!same(operation, "+=") && !same(operation, "-="))
+                    error("з вказівником можна лише += і -=");
+                emit_const(v->address);
+                emit_global_get(g);
+                convert(parse_assign(), TY_INT);
+                emit_const(pointer_element_size(v->ty));
+                emit(OP_I32_MUL);
+                emit(op);
+                emit_i32_store();
+                emit_global_get(g);
+                return v->ty;
+            }
             emit_const(v->address);
             if (!plain) {
                 if (v->ty != TY_INT && v->ty != TY_UINT && v->ty != TY_CHAR)
