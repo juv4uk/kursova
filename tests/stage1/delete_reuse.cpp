@@ -16,6 +16,7 @@ int main() {
     if (d != c) return 3;
     if (*d != 42) return 4;
     delete d;
-    delete nullptr;
+    int* null_pointer = nullptr;
+    delete null_pointer;
     return 0;
 }
