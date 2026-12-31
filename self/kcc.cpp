@@ -840,13 +840,64 @@ Ty parse_mul() {
     return t;
 }
 
+int pointer_element_size(Ty pointer) {
+    if (pointer == TY_INT_PTR) return 4;
+    if (pointer == TY_BOOL_PTR || pointer == TY_CHAR_PTR) return 1;
+    error("арифметика потребує типізованого вказівника");
+    return 0;
+}
+
 Ty parse_add() {
     Ty t = parse_mul();
     while (is("+") || is("-")) {
         int op = arith_op(cur.text);
         advance();
+        Ty right = parse_mul();
+
+        if (is_pointer(t)) {
+            int element_size = pointer_element_size(t);
+            if (is_pointer(right)) {
+                if (op != OP_I32_SUB)
+                    error("неприпустиме додавання двох вказівників");
+                if (t != right)
+                    error("несумісні типи вказівників для віднімання");
+                emit(OP_I32_SUB);
+                if (element_size != 1) {
+                    emit_const(element_size);
+                    emit(OP_I32_DIV_S);
+                }
+                t = TY_INT;
+                continue;
+            }
+            if (right == TY_NULLPTR)
+                error("nullptr не бере участі в арифметиці вказівників");
+            convert(right, TY_INT);
+            emit_const(element_size);
+            emit(OP_I32_MUL);
+            emit(op);
+            continue;
+        }
+
+        if (is_pointer(right)) {
+            if (op != OP_I32_ADD)
+                error("ціле число не можна віднімати від вказівника");
+            if (t == TY_NULLPTR)
+                error("nullptr не бере участі в арифметиці вказівників");
+            convert(t, TY_INT);
+            int pointer_value = alloc_temp();
+            emit_local(OP_LOCAL_SET, pointer_value);
+            emit_const(pointer_element_size(right));
+            emit(OP_I32_MUL);
+            emit_local(OP_LOCAL_GET, pointer_value);
+            emit(OP_I32_ADD);
+            t = right;
+            continue;
+        }
+
+        if (t == TY_NULLPTR || right == TY_NULLPTR)
+            error("nullptr не бере участі в арифметиці вказівників");
         convert(t, TY_INT);
-        convert(parse_mul(), TY_INT);
+        convert(right, TY_INT);
         emit(op);
         t = TY_INT;
     }
