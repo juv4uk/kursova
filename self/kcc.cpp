@@ -133,6 +133,7 @@ struct Token {
     Kind kind;
     int line;
     int value;
+    bool unsigned_literal;
     char text[MAX_TEXT];
 };
 
@@ -224,15 +225,16 @@ bool pair(int a, int b) {
     switch (a) {
         case '=':
         case '!':
-        case '<':
-        case '>':
         case '*':
         case '/':
         case '%': return b == '=';
+        case '<':
+        case '>': return b == '=' || b == a;
         case '+': return b == '=' || b == '+';
         case '-': return b == '=' || b == '-' || b == '>';
         case '&':
-        case '|': return b == a;
+        case '|': return b == a || b == '=';
+        case '^': return b == '=';
         default: return false;
     }
 }
@@ -241,6 +243,7 @@ void lex(Token& t) {
     skip_space();
     t.line = lx.line;
     t.value = 0;
+    t.unsigned_literal = false;
     t.text[0] = '\0';
     if (lx.ch == -1) {
         t.kind = END;
@@ -269,6 +272,10 @@ void lex(Token& t) {
                 v = v * 10 + (lx.ch - '0');
                 take(t);
             }
+        }
+        if (lx.ch == 'u' || lx.ch == 'U') {
+            t.unsigned_literal = true;
+            take(t);
         }
         t.text[t.value] = '\0';
         t.kind = NUMBER;
@@ -302,7 +309,10 @@ void lex(Token& t) {
     t.kind = PUNCT;
     int first = lx.ch;
     take(t);
-    if (pair(first, lx.ch)) take(t);
+    if (pair(first, lx.ch)) {
+        take(t);
+        if ((first == '<' || first == '>') && lx.ch == '=') take(t);
+    }
     t.text[t.value] = '\0';
 }
 
@@ -341,7 +351,7 @@ void expect_ident(char* out) {
 
 // ------------------------------------------------------------ типи й символи
 
-enum Ty { TY_VOID, TY_INT, TY_BOOL, TY_CHAR, TY_INT_PTR, TY_BOOL_PTR, TY_CHAR_PTR, TY_NULLPTR };
+enum Ty { TY_VOID, TY_INT, TY_UINT, TY_BOOL, TY_CHAR, TY_INT_PTR, TY_BOOL_PTR, TY_CHAR_PTR, TY_NULLPTR };
 
 bool is_pointer(Ty t) { return t == TY_INT_PTR || t == TY_BOOL_PTR || t == TY_CHAR_PTR; }
 
@@ -492,13 +502,17 @@ void close_scope() {
 }
 
 bool at_type() {
-    return is("int") || is("bool") || is("char") || is("void") ||
+    return is("int") || is("unsigned") || is("bool") || is("char") || is("void") ||
            (cur.kind == IDENT && find_enum_type(cur.text) >= 0);
 }
 
 Ty parse_type() {
     Ty base;
-    if (accept("int")) base = TY_INT;
+    if (accept("unsigned")) {
+        accept("int");
+        base = TY_UINT;
+    }
+    else if (accept("int")) base = TY_INT;
     else if (accept("bool")) base = TY_BOOL;
     else if (accept("char")) base = TY_CHAR;
     else if (accept("void")) base = TY_VOID;
@@ -545,15 +559,26 @@ enum Op {
     OP_I32_EQ = 0x46,
     OP_I32_NE = 0x47,
     OP_I32_LT_S = 0x48,
+    OP_I32_LT_U = 0x49,
     OP_I32_GT_S = 0x4a,
+    OP_I32_GT_U = 0x4b,
     OP_I32_LE_S = 0x4c,
+    OP_I32_LE_U = 0x4d,
     OP_I32_GE_S = 0x4e,
+    OP_I32_GE_U = 0x4f,
     OP_I32_ADD = 0x6a,
     OP_I32_SUB = 0x6b,
     OP_I32_MUL = 0x6c,
     OP_I32_DIV_S = 0x6d,
+    OP_I32_DIV_U = 0x6e,
     OP_I32_REM_S = 0x6f,
+    OP_I32_REM_U = 0x70,
+    OP_I32_AND = 0x71,
     OP_I32_OR = 0x72,
+    OP_I32_XOR = 0x73,
+    OP_I32_SHL = 0x74,
+    OP_I32_SHR_S = 0x75,
+    OP_I32_SHR_U = 0x76,
     OP_I32_EXTEND8_S = 0xc0
 };
 
@@ -644,7 +669,7 @@ void emit_br(int op, int label) {
 // Значення на стеку -> bool (0/1), якщо воно ще не bool.
 void to_bool(Ty t) {
     if (t == TY_VOID) error("вираз типу void не має значення");
-    if (t == TY_INT || is_pointer(t) || t == TY_NULLPTR) {
+    if (t == TY_INT || t == TY_UINT || is_pointer(t) || t == TY_NULLPTR) {
         emit_const(0);
         emit(OP_I32_NE);
     }
@@ -662,6 +687,7 @@ void convert(Ty from, Ty to) {
             error("вказівник не можна використовувати як число");
         error("несумісні типи вказівників");
     }
+    if ((from == TY_INT && to == TY_UINT) || (from == TY_UINT && to == TY_INT)) return;
     if (to == TY_BOOL) to_bool(from);
     else if (to == TY_CHAR) emit(OP_I32_EXTEND8_S);
 }
@@ -674,6 +700,26 @@ int arith_op(const char* op) {
         case '/': return OP_I32_DIV_S;
         default: return OP_I32_REM_S;
     }
+}
+
+int typed_arith_op(const char* op, Ty type) {
+    if (type == TY_UINT && op[0] == '/') return OP_I32_DIV_U;
+    if (type == TY_UINT && op[0] == '%') return OP_I32_REM_U;
+    return arith_op(op);
+}
+
+int compound_op(const char* op, Ty type) {
+    if (same(op, "&=")) return OP_I32_AND;
+    if (same(op, "|=")) return OP_I32_OR;
+    if (same(op, "^=")) return OP_I32_XOR;
+    if (same(op, "<<=")) return OP_I32_SHL;
+    if (same(op, ">>=")) return type == TY_UINT ? OP_I32_SHR_U : OP_I32_SHR_S;
+    return typed_arith_op(op, type);
+}
+
+Ty compound_value_type(const char* op, Ty type) {
+    if (same(op, "<<=") || same(op, ">>=")) return TY_INT;
+    return type == TY_UINT ? TY_UINT : TY_INT;
 }
 
 // ------------------------------------------------------------ вирази
@@ -753,9 +799,10 @@ Ty inc_dec_global(int index, bool increment, bool prefix) {
 
 Ty parse_primary() {
     if (cur.kind == NUMBER || cur.kind == CHAR) {
+        bool is_unsigned = cur.kind == NUMBER && cur.unsigned_literal;
         emit_const(cur.value);
         advance();
-        return TY_INT;
+        return is_unsigned ? TY_UINT : TY_INT;
     }
     if (accept("true")) {
         emit_const(1);
@@ -773,6 +820,16 @@ Ty parse_primary() {
         Ty t = parse_assign();
         expect(")");
         return t;
+    }
+    if (accept("static_cast")) {
+        expect("<");
+        Ty target = parse_type();
+        expect(">");
+        expect("(");
+        Ty value = parse_assign();
+        expect(")");
+        convert(value, target);
+        return target;
     }
     if (cur.kind == IDENT) {
         if (nxt.kind == PUNCT && same(nxt.text, "(")) {
@@ -870,6 +927,14 @@ Ty parse_unary() {
         emit(OP_I32_EQZ);
         return TY_BOOL;
     }
+    if (accept("~")) {
+        Ty t = parse_unary();
+        Ty result_type = t == TY_UINT ? TY_UINT : TY_INT;
+        convert(t, result_type);
+        emit_const(-1);
+        emit(OP_I32_XOR);
+        return result_type;
+    }
     if (is("++") || is("--")) {
         bool inc = is("++");
         advance();
@@ -892,12 +957,15 @@ Ty parse_unary() {
 Ty parse_mul() {
     Ty t = parse_unary();
     while (is("*") || is("/") || is("%")) {
-        int op = arith_op(cur.text);
+        char operation[MAX_TEXT];
+        copy_str(operation, cur.text, MAX_TEXT);
         advance();
-        convert(t, TY_INT);
-        convert(parse_unary(), TY_INT);
-        emit(op);
-        t = TY_INT;
+        Ty right = parse_unary();
+        Ty result_type = (t == TY_UINT || right == TY_UINT) ? TY_UINT : TY_INT;
+        convert(t, result_type);
+        convert(right, result_type);
+        emit(typed_arith_op(operation, result_type));
+        t = result_type;
     }
     return t;
 }
@@ -958,21 +1026,45 @@ Ty parse_add() {
 
         if (t == TY_NULLPTR || right == TY_NULLPTR)
             error("nullptr не бере участі в арифметиці вказівників");
-        convert(t, TY_INT);
-        convert(right, TY_INT);
+        Ty result_type = (t == TY_UINT || right == TY_UINT) ? TY_UINT : TY_INT;
+        convert(t, result_type);
+        convert(right, result_type);
         emit(op);
-        t = TY_INT;
+        t = result_type;
+    }
+    return t;
+}
+
+Ty parse_shift() {
+    Ty t = parse_add();
+    while (is("<<") || is(">>")) {
+        bool left_shift = is("<<");
+        advance();
+        Ty right = parse_add();
+        Ty result_type = t == TY_UINT ? TY_UINT : TY_INT;
+        convert(t, result_type);
+        convert(right, TY_INT);
+        emit(left_shift ? OP_I32_SHL : result_type == TY_UINT ? OP_I32_SHR_U : OP_I32_SHR_S);
+        t = result_type;
     }
     return t;
 }
 
 Ty parse_rel() {
-    Ty t = parse_add();
+    Ty t = parse_shift();
     while (is("<") || is(">") || is("<=") || is(">=")) {
-        int op = is("<") ? OP_I32_LT_S : is(">") ? OP_I32_GT_S : is("<=") ? OP_I32_LE_S : OP_I32_GE_S;
+        char operation[MAX_TEXT];
+        copy_str(operation, cur.text, MAX_TEXT);
         advance();
-        convert(t, TY_INT);
-        convert(parse_add(), TY_INT);
+        Ty right = parse_shift();
+        bool unsigned_compare = t == TY_UINT || right == TY_UINT;
+        Ty compare_type = unsigned_compare ? TY_UINT : TY_INT;
+        convert(t, compare_type);
+        convert(right, compare_type);
+        int op = same(operation, "<") ? (unsigned_compare ? OP_I32_LT_U : OP_I32_LT_S) :
+                 same(operation, ">") ? (unsigned_compare ? OP_I32_GT_U : OP_I32_GT_S) :
+                 same(operation, "<=") ? (unsigned_compare ? OP_I32_LE_U : OP_I32_LE_S) :
+                 (unsigned_compare ? OP_I32_GE_U : OP_I32_GE_S);
         emit(op);
         t = TY_BOOL;
     }
@@ -1000,13 +1092,52 @@ Ty parse_eq() {
     return t;
 }
 
+Ty parse_bit_and() {
+    Ty t = parse_eq();
+    while (accept("&")) {
+        Ty right = parse_eq();
+        Ty result_type = (t == TY_UINT || right == TY_UINT) ? TY_UINT : TY_INT;
+        convert(t, result_type);
+        convert(right, result_type);
+        emit(OP_I32_AND);
+        t = result_type;
+    }
+    return t;
+}
+
+Ty parse_bit_xor() {
+    Ty t = parse_bit_and();
+    while (accept("^")) {
+        Ty right = parse_bit_and();
+        Ty result_type = (t == TY_UINT || right == TY_UINT) ? TY_UINT : TY_INT;
+        convert(t, result_type);
+        convert(right, result_type);
+        emit(OP_I32_XOR);
+        t = result_type;
+    }
+    return t;
+}
+
+Ty parse_bit_or() {
+    Ty t = parse_bit_xor();
+    while (accept("|")) {
+        Ty right = parse_bit_xor();
+        Ty result_type = (t == TY_UINT || right == TY_UINT) ? TY_UINT : TY_INT;
+        convert(t, result_type);
+        convert(right, result_type);
+        emit(OP_I32_OR);
+        t = result_type;
+    }
+    return t;
+}
+
 // a && b: якщо a хибне, b не обчислюється.
 Ty parse_and() {
-    Ty t = parse_eq();
+    Ty t = parse_bit_or();
     while (accept("&&")) {
         to_bool(t);
         open_block(OP_IF, BLOCK_I32);
-        to_bool(parse_eq());
+        to_bool(parse_bit_or());
         emit(OP_ELSE);
         emit_const(0);
         close_block();
@@ -1032,7 +1163,8 @@ Ty parse_or() {
 bool at_assign_op(const Token& t) {
     if (t.kind != PUNCT) return false;
     return same(t.text, "=") || same(t.text, "+=") || same(t.text, "-=") || same(t.text, "*=") ||
-           same(t.text, "/=") || same(t.text, "%=");
+           same(t.text, "/=") || same(t.text, "%=") || same(t.text, "&=") || same(t.text, "|=") ||
+           same(t.text, "^=") || same(t.text, "<<=") || same(t.text, ">>=");
 }
 
 // x = v, x += v ...: значення присвоєння лишається на стеку (local.tee).
@@ -1041,16 +1173,18 @@ Ty parse_assign() {
         Local* l = find_local(cur.text);
         if (l) {
             advance();
-            bool plain = is("=");
-            int op = arith_op(cur.text);
+            char operation[MAX_TEXT];
+            copy_str(operation, cur.text, MAX_TEXT);
+            bool plain = same(operation, "=");
+            int op = compound_op(operation, l->ty);
             advance();
             int value_temp = alloc_temp();
             if (!plain) {
-                if (l->ty != TY_INT && l->ty != TY_CHAR)
-                    error("складене присвоєння лише для int або char");
+                if (l->ty != TY_INT && l->ty != TY_UINT && l->ty != TY_CHAR)
+                    error("складене присвоєння підтримує лише int, unsigned і char");
                 emit_local_load(l->index, l->ty);
             }
-            convert(parse_assign(), plain ? l->ty : TY_INT);
+            convert(parse_assign(), plain ? l->ty : compound_value_type(operation, l->ty));
             if (!plain) {
                 emit(op);
                 if (l->ty == TY_CHAR) convert(TY_INT, TY_CHAR);
@@ -1066,16 +1200,18 @@ Ty parse_assign() {
         if (g >= 0) {
             Global* v = &globals[g];
             advance();
-            bool plain = is("=");
-            int op = arith_op(cur.text);
+            char operation[MAX_TEXT];
+            copy_str(operation, cur.text, MAX_TEXT);
+            bool plain = same(operation, "=");
+            int op = compound_op(operation, v->ty);
             advance();
             emit_const(v->address);
             if (!plain) {
-                if (v->ty != TY_INT && v->ty != TY_CHAR)
-                    error("складене присвоєння лише для int або char");
+                if (v->ty != TY_INT && v->ty != TY_UINT && v->ty != TY_CHAR)
+                    error("складене присвоєння підтримує лише int, unsigned і char");
                 emit_global_get(g);
             }
-            convert(parse_assign(), plain ? v->ty : TY_INT);
+            convert(parse_assign(), plain ? v->ty : compound_value_type(operation, v->ty));
             if (!plain) {
                 emit(op);
                 if (v->ty == TY_CHAR) convert(TY_INT, TY_CHAR);
