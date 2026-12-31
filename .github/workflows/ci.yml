@@ -75,7 +75,7 @@ jobs:
         run: |
           if [ -x build/kursova ]; then ./build/kursova; else ./build/Debug/kursova.exe; fi
 
-      - name: Підготувати виконувані файли для чернетки релізу
+      - name: Підготувати виконувані файли для релізу
         env:
           ASSET: ${{ matrix.asset }}
         run: |
@@ -164,8 +164,8 @@ jobs:
           archive: false
           if-no-files-found: error
 
-  publish-draft:
-    name: Чернетка релізу
+  publish-release:
+    name: Реліз
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [build-test, browser-page]
     runs-on: ubuntu-24.04
@@ -208,7 +208,7 @@ jobs:
           test -s release-assets/kcc-stage1.wasm
           (cd release-assets && sha256sum * > SHA256SUMS)
 
-      - name: Створити або оновити чернетку релізу
+      - name: Опублікувати реліз
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -225,27 +225,27 @@ jobs:
           # Рядок ратчета самозбірки з файла цього коміта: його підставляє текст випуску.
           ratchet_line="$(sed -n 's/^line=//p' tests/stage1-self-progress.txt | head -n 1)"
           test -n "$ratchet_line"
-          notes="Автоматична чернетка збірки main. Самозбірка підтверджена: Stage 1 компілює self/kcc.cpp у Stage 2, Stage 2 — у Stage 3, і Stage 2 == Stage 3 байт у байт (CTest self_compile_chain).
+          notes="Автоматичний випуск збірки main. Самозбірка підтверджена: Stage 1 компілює self/kcc.cpp у Stage 2, Stage 2 — у Stage 3, і Stage 2 == Stage 3 байт у байт (CTest self_compile_chain).
 
           Коміт: $GITHUB_SHA
 
           У вкладеннях — виконувана програма й компілятор для Linux (GCC, Clang), Windows (MSVC), самодостатня HTML-сторінка kcc, початковий kcc-stage1.wasm, зібраний Stage 0, і SHA256SUMS. Ратчет самозбірки (tests/stage1-self-progress.txt): Stage 1 приймає self/kcc.cpp до рядка ${ratchet_line}. Що Stage 1 уже вміє — у docs/bootstrap.md цього коміта."
-          # GITHUB_TOKEN створює чернетку для коміта, чий workflow ще чинний на main.
+          # GITHUB_TOKEN створює реліз для коміта, чий workflow ще чинний на main.
           # Тому застарілий прогін пропускаємо лише тоді, коли .github/workflows/ci.yml
-          # на main інший; якщо файл той самий, чернетка для перевіреного коміта виходить.
+          # на main інший; якщо файл той самий, реліз для перевіреного коміта виходить.
           current_main="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')"
           if [[ "$current_main" != "$GITHUB_SHA" ]]; then
             here="$(gh api "repos/$GITHUB_REPOSITORY/contents/.github/workflows/ci.yml?ref=$GITHUB_SHA" --jq '.sha')"
             there="$(gh api "repos/$GITHUB_REPOSITORY/contents/.github/workflows/ci.yml?ref=$current_main" --jq '.sha')"
             if [[ -z "$here" || "$here" != "$there" ]]; then
-              echo "::notice::Чернетку пропущено: перевірений коміт $GITHUB_SHA застарів, а workflow на main інший ($current_main)."
+              echo "::notice::Випуск пропущено: перевірений коміт $GITHUB_SHA застарів, а workflow на main інший ($current_main)."
               exit 0
             fi
           fi
 
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$tag" release-assets/* --repo "$GITHUB_REPOSITORY" --clobber
-            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft --title "$title" --notes "$notes"
+            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --title "$title" --notes "$notes"
           else
-            gh release create "$tag" release-assets/* --repo "$GITHUB_REPOSITORY" --draft --title "$title" --notes "$notes" --target "$GITHUB_SHA"
+            gh release create "$tag" release-assets/* --repo "$GITHUB_REPOSITORY" --title "$title" --notes "$notes" --target "$GITHUB_SHA"
           fi

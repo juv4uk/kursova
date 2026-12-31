@@ -1,6 +1,6 @@
 # Курсова робота з ООП
 
-<p><a href="https://juv4uk.github.io/kursova/"><strong>▶ Відкрити компілятор kcc у переглядачі</strong></a> · <a href="https://github.com/juv4uk/kursova/actions/workflows/ci.yml?query=branch%3Amain+is%3Asuccess">kcc.html з CI</a> · <a href="https://github.com/juv4uk/kursova/releases">чернетки релізів</a></p>
+<p><a href="https://juv4uk.github.io/kursova/"><strong>▶ Відкрити компілятор kcc у переглядачі</strong></a> · <a href="https://github.com/juv4uk/kursova/actions/workflows/ci.yml?query=branch%3Amain+is%3Asuccess">kcc.html з CI</a> · <a href="https://github.com/juv4uk/kursova/releases">релізи</a></p>
 <sub>Сторінка відкривається одразу, встановлювати нічого не треба.</sub>
 
 - **Дисципліна:** Об’єктно-орієнтоване програмування
@@ -38,13 +38,13 @@ GitHub не відкриває HTML як сторінку: на сайті ти 
 
 Артефакт GitHub зберігає 90 днів, а свіжий з'являється після кожного пуша.
 
-**Чернетка релізу.** Після успішних перевірок Linux GCC + ASan/UBSan,
-Linux Clang, Windows MSVC і браузерної збірки CI створює чернетку релізу.
-У ній є виконувані файли для трьох платформних збірок, самодостатній
+**Реліз.** Після успішних перевірок Linux GCC + ASan/UBSan,
+Linux Clang, Windows MSVC і браузерної збірки CI публікує реліз.
+У ньому є виконувані файли для трьох платформних збірок, самодостатній
 `kcc.html`, `kcc-stage1.wasm`, зібраний Stage 0, і файл `SHA256SUMS`.
 Самозбірку підтверджено: Stage 1 компілює власний `self/kcc.cpp` у Stage 2,
 Stage 2 — у Stage 3, і Stage 2 збігається зі Stage 3 байт у байт (CTest
-`self_compile_chain`). Чернетки доступні у
+`self_compile_chain`). Релізи доступні у
 [Releases](https://github.com/juv4uk/kursova/releases).
 
 **Файл із репозиторію, на телефоні (Android, Chrome):**
