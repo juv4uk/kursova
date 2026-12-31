@@ -238,6 +238,13 @@ public:
                 add(d->deallocator);
                 break;
             }
+            case StmtKind::Switch: {
+                auto* sw = static_cast<const SwitchStmt*>(s);
+                expr(sw->cond);
+                for (const SwitchCase& c : sw->cases)
+                    for (const Stmt* b : c.body) stmt(b);
+                break;
+            }
             case StmtKind::Break:
             case StmtKind::Continue: break;
         }
@@ -859,6 +866,45 @@ private:
         for (const Stmt* s : b.body) gen_stmt(s);
     }
 
+    // switch: блок для break, усередині — по блоку на кожну мітку, найглибший —
+    // для мітки 0. Вибір: порівняння по черзі й br на кінець блоку своєї мітки,
+    // а там починаються її інструкції. Наступна мітка йде одразу за ними, тож
+    // без break виконання провалюється далі, як у C++.
+    void gen_switch(const SwitchStmt* sw) {
+        open(OP_BLOCK, kEmptyBlock);
+        std::size_t break_depth = depth_ - 1;
+        const std::size_t n = sw->cases.size();
+        std::vector<std::size_t> label_depth(n);
+        for (std::size_t i = n; i-- > 0;) {
+            open(OP_BLOCK, kEmptyBlock);
+            label_depth[i] = depth_ - 1;
+        }
+        std::uint32_t t = acquire_temp();
+        gen(sw->cond);
+        local_op(OP_LOCAL_SET, t);
+        std::size_t fallback = break_depth;
+        for (std::size_t i = 0; i < n; ++i) {
+            const SwitchCase& c = sw->cases[i];
+            if (c.is_default) {
+                fallback = label_depth[i];
+                continue;
+            }
+            local_op(OP_LOCAL_GET, t);
+            const_i32(c.value);
+            op(OP_I32_EQ);
+            br(OP_BR_IF, label_depth[i]);
+        }
+        release_temp(t);
+        br(OP_BR, fallback);
+        loops_.push_back({break_depth, loops_.empty() ? 0 : loops_.back().continue_depth});
+        for (std::size_t i = 0; i < n; ++i) {
+            end();  // кінець блоку мітки i: далі — її інструкції
+            for (const Stmt* s : sw->cases[i].body) gen_stmt(s);
+        }
+        loops_.pop_back();
+        end();
+    }
+
     void gen_loop(const Expr* cond, const Stmt* body, const Expr* step) {
         open(OP_BLOCK, kEmptyBlock);  // вихід (break)
         std::size_t break_depth = depth_ - 1;
@@ -970,6 +1016,7 @@ private:
                 call(d->deallocator);
                 break;
             }
+            case StmtKind::Switch: gen_switch(static_cast<const SwitchStmt*>(s)); break;
             case StmtKind::Break: br(OP_BR, loops_.back().break_depth); break;
             case StmtKind::Continue: br(OP_BR, loops_.back().continue_depth); break;
         }

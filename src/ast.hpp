@@ -44,6 +44,7 @@ struct LocalVar {
     const LocalVar* init_addr = nullptr;  // або адреса іншої глобальної + const_init ("рядок")
     Span<InitItem> global_items;  // початкові елементи глобального масиву
     bool has_const_value = false; // const int N = 10; — N годиться для розміру масиву
+    bool is_enumerator = false;   // A з enum { A, B }: лише стале значення, пам'яті не має
     std::int32_t const_value = 0;
     SrcLoc loc;
 };
@@ -160,7 +161,7 @@ struct Builtin : Expr {
 };
 
 // ---------- інструкції ----------
-enum class StmtKind { Block, VarDecl, ExprStmt, If, While, For, Return, Break, Continue, Delete };
+enum class StmtKind { Block, VarDecl, ExprStmt, If, While, For, Return, Break, Continue, Delete, Switch };
 
 struct Stmt {
     StmtKind kind;
@@ -197,6 +198,17 @@ struct For : Stmt {
 };
 struct Return : Stmt {
     Expr* value;  // nullptr для void
+};
+// Одна мітка switch (case N: або default:) і інструкції після неї до наступної.
+// Без break виконання провалюється в наступну мітку, як у C++.
+struct SwitchCase {
+    bool is_default;
+    std::int32_t value;
+    Span<Stmt*> body;
+};
+struct SwitchStmt : Stmt {
+    Expr* cond;
+    Span<SwitchCase> cases;  // у порядку появи в тексті
 };
 struct DeleteStmt : Stmt {
     Expr* pointer;

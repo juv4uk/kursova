@@ -52,6 +52,8 @@ private:
     // Структура після імені змінної: = {...}, {...} або = інша_структура (copy_src).
     void parse_struct_init(const Type* t, const Token& name, std::vector<InitItem>& items, bool global, Expr** copy_src);
     void parse_struct();  // struct S { ... }; або struct S;
+    void parse_enum();    // enum E { A, B = 5, C };
+    Stmt* parse_switch();
     StructInfo* struct_named(std::string_view name);  // знайти або створити неповну
     void require_complete(const Type* t, SrcLoc loc) const;
     void check_not_struct_name(std::string_view name, SrcLoc loc) const;
@@ -128,6 +130,8 @@ private:
     std::unordered_map<std::string_view, StructInfo*> structs_;
     std::unordered_map<std::string_view, LocalVar*> strings_;  // однакові рядки — одна копія
     int loop_depth_ = 0;
+    int switch_depth_ = 0;
+    std::unordered_map<std::string_view, EnumInfo*> enums_;
 };
 
 }  // namespace kcc

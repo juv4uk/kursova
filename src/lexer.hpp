@@ -23,6 +23,7 @@ enum class Tok {
     KwInt, KwBool, KwVoid, KwTrue, KwFalse, KwIf, KwElse, KwWhile, KwFor,
     KwReturn, KwBreak, KwContinue, KwExtern,
     KwConst, KwNullptr, KwNew, KwDelete, KwSizeof, KwReinterpretCast, KwStruct, KwChar,
+    KwEnum, KwSwitch, KwCase, KwDefault, KwStaticCast,
     // розділювачі
     LParen, RParen, LBrace, RBrace, LBracket, RBracket, Semi, Comma, Question, Colon, Dot, Arrow,
     // оператори

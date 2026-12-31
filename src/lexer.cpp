@@ -13,6 +13,11 @@ const char* tok_name(Tok t) {
         case Tok::StrLit: return "рядок";
         case Tok::CharLit: return "символ";
         case Tok::KwChar: return "'char'";
+        case Tok::KwEnum: return "'enum'";
+        case Tok::KwSwitch: return "'switch'";
+        case Tok::KwCase: return "'case'";
+        case Tok::KwDefault: return "'default'";
+        case Tok::KwStaticCast: return "'static_cast'";
         case Tok::KwInt: return "'int'";
         case Tok::KwBool: return "'bool'";
         case Tok::KwVoid: return "'void'";
@@ -161,6 +166,8 @@ Token Lexer::next() {
             {"extern", Tok::KwExtern},   {"const", Tok::KwConst},   {"nullptr", Tok::KwNullptr},
             {"new", Tok::KwNew},         {"delete", Tok::KwDelete}, {"sizeof", Tok::KwSizeof},
             {"reinterpret_cast", Tok::KwReinterpretCast}, {"struct", Tok::KwStruct}, {"char", Tok::KwChar},
+            {"enum", Tok::KwEnum}, {"switch", Tok::KwSwitch}, {"case", Tok::KwCase}, {"default", Tok::KwDefault},
+            {"static_cast", Tok::KwStaticCast},
         };
         auto it = keywords.find(word);
         if (it != keywords.end()) {

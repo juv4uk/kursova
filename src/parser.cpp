@@ -85,8 +85,8 @@ FuncDecl* Parser::runtime_func(const char* name, SrcLoc loc) {
 
 bool Parser::is_type_start(std::size_t ahead) const {
     const Token& t = peek(ahead);
-    if (is_type_keyword(t.kind) || t.kind == Tok::KwStruct) return true;
-    return t.kind == Tok::Ident && structs_.count(t.text) != 0;
+    if (is_type_keyword(t.kind) || t.kind == Tok::KwStruct || t.kind == Tok::KwEnum) return true;
+    return t.kind == Tok::Ident && (structs_.count(t.text) != 0 || enums_.count(t.text) != 0);
 }
 
 // Скільки скалярних значень у типі: для int[2][3] — 6, для struct {int a; bool b[2];} — 3.
@@ -117,6 +117,55 @@ void Parser::require_complete(const Type* t, SrcLoc loc) const {
 
 void Parser::check_not_struct_name(std::string_view name, SrcLoc loc) const {
     if (structs_.count(name)) error_at(loc, quoted(name) + " вже оголошено як структуру");
+    if (enums_.count(name)) error_at(loc, quoted(name) + " вже оголошено як enum");
+}
+
+// enum Kind { END, IDENT, NUMBER = 10, STRING };  Кожне значення — стала типу Kind
+// (у виразі стає int). Без імені — просто іменовані сталі int, як у C.
+void Parser::parse_enum() {
+    advance();  // enum
+    if (check(Tok::KwStruct)) error_at(peek().loc, "enum class не підтримується: у kcc лише звичайний enum");
+    std::string_view name;
+    const Type* type = &kInt;
+    EnumInfo* info = nullptr;
+    if (check(Tok::Ident)) {
+        const Token& n = advance();
+        if (n.text == "class" || n.text == "struct")
+            error_at(n.loc, "enum class не підтримується: у kcc лише звичайний enum");
+        name = n.text;
+        check_not_struct_name(name, n.loc);
+        if (syms_.lookup(name)) error_at(n.loc, quoted(name) + " вже оголошено");
+        info = arena_.make<EnumInfo>();
+        info->name = name;
+        type = types_.enum_type(info);
+    }
+    expect(Tok::LBrace, "після імені enum");
+    std::int64_t next = 0;
+    while (!check(Tok::RBrace)) {
+        const Token& en = expect(Tok::Ident, "(ім'я значення enum)");
+        check_not_struct_name(en.text, en.loc);
+        if (en.text == name) error_at(en.loc, quoted(en.text) + " вже оголошено як enum");
+        if (match(Tok::Assign)) {
+            Expr* e = parse_conditional();
+            auto c = eval_const(e);
+            if (!c) error_at(e->loc, "значення enum має бути сталим цілим виразом");
+            next = *c;
+        }
+        if (next > INT_MAX) error_at(en.loc, "значення enum не влазить в int");
+        LocalVar* v = arena_.make<LocalVar>();
+        v->name = en.text;
+        v->type = type;
+        v->loc = en.loc;
+        v->is_enumerator = true;
+        v->has_const_value = true;
+        v->const_value = static_cast<std::int32_t>(next);
+        if (!syms_.declare_var(en.text, v)) error_at(en.loc, quoted(en.text) + " вже оголошено");
+        ++next;
+        if (!match(Tok::Comma)) break;
+    }
+    expect(Tok::RBrace, "в кінці enum");
+    expect(Tok::Semi, "після enum");
+    if (info) enums_.emplace(name, info);
 }
 
 // struct S { int a; S* next; bool flags[4]; };
@@ -185,9 +234,19 @@ const Type* Parser::parse_base_type() {
             base = types_.struct_type(struct_named(n.text));
             break;
         }
+        case Tok::KwEnum: {
+            const Token& n = expect(Tok::Ident, "після enum");
+            if (!enums_.count(n.text)) error_at(n.loc, "enum " + quoted(n.text) + " не оголошено");
+            base = types_.enum_type(enums_.at(n.text));
+            break;
+        }
         case Tok::Ident:
             if (structs_.count(t.text)) {
                 base = types_.struct_type(structs_.at(t.text));
+                break;
+            }
+            if (enums_.count(t.text)) {
+                base = types_.enum_type(enums_.at(t.text));
                 break;
             }
             [[fallthrough]];
@@ -424,6 +483,12 @@ void Parser::parse_top_level(std::vector<FuncDecl*>& funcs) {
         parse_struct();
         return;
     }
+    if (!extern_c && check(Tok::KwEnum) &&
+        (peek(1).kind == Tok::LBrace || (peek(1).kind == Tok::Ident && peek(2).kind == Tok::LBrace) ||
+         (peek(1).kind == Tok::Ident && peek(1).text == "class") || peek(1).kind == Tok::KwStruct)) {
+        parse_enum();
+        return;
+    }
     if (!at_type()) error_at(loc, std::string("очікувалось оголошення, а маємо ") + tok_name(peek().kind));
     const Type* base = parse_base_type();
     const Type* t = parse_declarator_type(base);
@@ -658,7 +723,11 @@ Stmt* Parser::parse_stmt() {
         case Tok::KwVoid:
         case Tok::KwConst:
         case Tok::KwChar:
+        case Tok::KwEnum:
         case Tok::KwStruct: return parse_var_decl();
+        case Tok::KwSwitch: return parse_switch();
+        case Tok::KwCase:
+        case Tok::KwDefault: error_at(loc, std::string(tok_name(peek().kind)) + " поза switch");
         case Tok::KwIf: return parse_if();
         case Tok::KwWhile: return parse_while();
         case Tok::KwFor: return parse_for();
@@ -667,7 +736,8 @@ Stmt* Parser::parse_stmt() {
         case Tok::KwBreak:
         case Tok::KwContinue: {
             bool brk = advance().kind == Tok::KwBreak;
-            if (loop_depth_ == 0) error_at(loc, brk ? "'break' поза циклом" : "'continue' поза циклом");
+            if (brk ? loop_depth_ + switch_depth_ == 0 : loop_depth_ == 0)
+                error_at(loc, brk ? "'break' поза циклом і switch" : "'continue' поза циклом");
             expect(Tok::Semi, brk ? "після break" : "після continue");
             Stmt* s = node<Stmt>();
             s->kind = brk ? StmtKind::Break : StmtKind::Continue;
@@ -850,6 +920,74 @@ Stmt* Parser::parse_return() {
     return s;
 }
 
+// switch (x) { case 1: ... break; case 2: case 3: ... default: ... }
+// Мітки — сталі вирази; без break виконання провалюється в наступну.
+Stmt* Parser::parse_switch() {
+    SwitchStmt* sw = node<SwitchStmt>();
+    sw->kind = StmtKind::Switch;
+    sw->loc = advance().loc;
+    expect(Tok::LParen, "після switch");
+    sw->cond = parse_expr();
+    require_value(sw->cond);
+    const Type* ct = types_.unqualified(sw->cond->type);
+    if (!is_arith(ct)) error_at(sw->cond->loc, "switch потребує цілого, char або enum, а маємо " + tq(sw->cond->type));
+    expect(Tok::RParen, "після умови switch");
+    expect(Tok::LBrace, "після switch (...)");
+    SymbolTable::ScopeGuard scope(syms_);
+    switch_depth_++;
+    std::vector<SwitchCase> cases;
+    std::vector<std::vector<Stmt*>> bodies;
+    std::vector<SrcLoc> decl_at;  // де в мітці є оголошення (0 — немає)
+    std::vector<bool> has_decl;
+    bool seen_default = false;
+    while (!check(Tok::RBrace)) {
+        if (check(Tok::End)) error_at(sw->loc, "незакритий switch '{'");
+        if (check(Tok::KwCase) || check(Tok::KwDefault)) {
+            const Token& label = advance();
+            SwitchCase c{};
+            if (label.kind == Tok::KwDefault) {
+                if (seen_default) error_at(label.loc, "у switch уже є default");
+                seen_default = true;
+                c.is_default = true;
+            } else {
+                Expr* v = parse_conditional();
+                require_value(v);
+                const Type* vt = types_.unqualified(v->type);
+                if (!is_arith(vt)) error_at(v->loc, "мітка case має бути цілою, а маємо " + tq(v->type));
+                if (is_enum(ct) && is_enum(vt) && vt != ct)
+                    error_at(v->loc, "мітка case типу " + tq(vt) + " у switch по " + tq(ct));
+                auto k = eval_const(v);
+                if (!k) error_at(v->loc, "мітка case має бути сталим виразом");
+                c.value = narrow(ct, *k);
+                for (const SwitchCase& o : cases)
+                    if (!o.is_default && o.value == c.value)
+                        error_at(v->loc, "мітка case " + std::to_string(c.value) + " повторюється");
+            }
+            expect(Tok::Colon, "після мітки case");
+            cases.push_back(c);
+            bodies.emplace_back();
+            decl_at.push_back(label.loc);
+            has_decl.push_back(false);
+            continue;
+        }
+        if (cases.empty()) error_at(peek().loc, "у switch інструкція до першої мітки case");
+        if (at_type() && !has_decl.back()) {
+            has_decl.back() = true;
+            decl_at.back() = peek().loc;
+        }
+        bodies.back().push_back(parse_stmt());
+    }
+    advance();  // '}'
+    switch_depth_--;
+    // Як у C++: наступна мітка не може перестрибнути оголошення змінної.
+    for (std::size_t i = 0; i + 1 < cases.size(); ++i)
+        if (has_decl[i])
+            error_at(decl_at[i], "оголошення просто в мітці case перестрибує наступна мітка: візьми гілку в { }");
+    for (std::size_t i = 0; i < cases.size(); ++i) cases[i].body = arena_.copy_array(bodies[i]);
+    sw->cases = arena_.copy_array(cases);
+    return sw;
+}
+
 Stmt* Parser::parse_delete() {
     DeleteStmt* s = node<DeleteStmt>();
     s->kind = StmtKind::Delete;
@@ -966,6 +1104,9 @@ Expr* Parser::convert(Expr* e, const Type* to, const char* where) {
     if (from == to) return e;
     if (is_bool(to)) {
         if (is_arith(from) || is_pointer(from) || is_nullptr(from)) return e;  // codegen дасть 0/1
+        return bad();
+    }
+    if (is_enum(to)) {  // з int у enum лише явно: static_cast<E>(n)
         return bad();
     }
     if (is_int(to) || is_char(to)) {  // у char значення обрізає генератор (8 біт зі знаком)
@@ -1172,6 +1313,8 @@ Expr* Parser::parse_assign() {
         c->copier = runtime_func("__kcc_copy", op.loc);
         return c;
     }
+    if (is_enum(tt) && op.kind != Tok::Assign)
+        error_at(op.loc, std::string("для enum є лише =, а не ") + tok_name(op.kind) + ": результат був би int");
     if (op.kind == Tok::Assign) {
         value = convert(value, tt, "у присвоєнні");
     } else if (is_pointer(tt)) {
@@ -1204,7 +1347,9 @@ Expr* Parser::parse_conditional() {
     const Type* at = types_.unqualified(a->type);
     const Type* bt = types_.unqualified(b->type);
     const Type* type = nullptr;
-    if (is_arith(at) && is_arith(bt)) {
+    if (at == bt && is_enum(at)) {
+        type = at;  // c ? A : B лишається того самого enum
+    } else if (is_arith(at) && is_arith(bt)) {
         type = (is_bool(at) && is_bool(bt)) ? &kBool : &kInt;
     } else if (is_pointer(at) && is_pointer(bt) && types_.unqualified(at->pointee) == types_.unqualified(bt->pointee)) {
         bool c = at->pointee->is_const || bt->pointee->is_const;
@@ -1531,6 +1676,24 @@ Expr* Parser::parse_primary() {
             e->loc = t.loc;
             return e;
         }
+        case Tok::KwStaticCast: {  // лише між цілими типами й enum
+            expect(Tok::Lt, "після static_cast");
+            const Type* to = types_.unqualified(parse_type_id());
+            expect(Tok::Gt, "після типу в static_cast");
+            expect(Tok::LParen, "після static_cast<...>");
+            Expr* v = parse_expr();
+            expect(Tok::RParen, "після виразу в static_cast");
+            require_value(v);
+            if (!is_arith(to) || !is_arith(types_.unqualified(v->type)))
+                error_at(t.loc, "static_cast з " + tq(v->type) + " на " + tq(to) +
+                                    " не підтримується: лише між int, char, bool і enum");
+            Cast* c = node<Cast>();
+            c->kind = ExprKind::Cast;
+            c->type = to;
+            c->loc = t.loc;
+            c->operand = v;
+            return c;
+        }
         case Tok::KwReinterpretCast: {
             expect(Tok::Lt, "після reinterpret_cast");
             const Type* to = types_.unqualified(parse_type_id());
@@ -1589,6 +1752,14 @@ Expr* Parser::parse_primary() {
                 return c;
             }
             if (sym->kind != SymKind::Var) error_at(t.loc, "функцію " + quoted(t.text) + " треба викликати");
+            if (sym->var->is_enumerator) {  // значення enum — просто стала
+                IntLit* e = node<IntLit>();
+                e->kind = ExprKind::IntLit;
+                e->type = sym->var->type;
+                e->loc = t.loc;
+                e->value = sym->var->const_value;
+                return e;
+            }
             return make_var_ref(sym->var, t.loc);
         }
         default:

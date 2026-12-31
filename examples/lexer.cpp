@@ -1,17 +1,11 @@
 // Перший шматок самозбірки: лексер мовою kcc. Читає програму з вводу
 // (getchar), ділить на токени і друкує їх по одному в рядку: рядок джерела,
-// вид і текст. Без enum і switch, яких у мові ще немає: види — сталі int.
+// вид і текст. Вид токена — enum, розбір першого символу — switch.
 extern "C" int getchar();
 extern "C" int putchar(int c);
 extern "C" void print_i32(int v);
 
-const int END = 0;
-const int IDENT = 1;
-const int KEYWORD = 2;
-const int NUMBER = 3;
-const int STRING = 4;
-const int CHAR = 5;
-const int PUNCT = 6;
+enum Kind { END, IDENT, KEYWORD, NUMBER, STRING, CHAR, PUNCT };
 
 const char* kind_names[] = {"кінець", "ім'я", "слово", "число", "рядок", "символ", "знак"};
 const char* keywords[] = {"int",   "bool",   "char",  "void",    "const",  "struct", "if",
@@ -22,7 +16,7 @@ const int KEYWORD_COUNT = sizeof(keywords) / sizeof(keywords[0]);
 const int MAX_TEXT = 64;
 
 struct Token {
-    int kind;
+    Kind kind;
     int line;
     int len;
     char text[MAX_TEXT];
@@ -42,7 +36,15 @@ void next_char(Lexer& lx) {
 
 bool is_letter(int c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'; }
 bool is_digit(int c) { return c >= '0' && c <= '9'; }
-bool is_space(int c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; }
+bool is_space(int c) {
+    switch (c) {
+        case ' ':
+        case '\t':
+        case '\n':
+        case '\r': return true;
+        default: return false;
+    }
+}
 
 bool same(const char* a, const char* b) {
     while (*a && *a == *b) {
@@ -65,10 +67,20 @@ void skip_space_and_comments(Lexer& lx) {
     }
 }
 
-// Двосимвольні знаки: == != <= >= && || ++ -- += -= -> ...
+// Двосимвольні знаки: == != <= >= += -= *= && || ++ -- ->
 bool pair(int a, int b) {
-    return (b == '=' && (a == '=' || a == '!' || a == '<' || a == '>' || a == '+' || a == '-' || a == '*')) ||
-           (a == b && (a == '&' || a == '|' || a == '+' || a == '-')) || (a == '-' && b == '>');
+    switch (a) {
+        case '=':
+        case '!':
+        case '<':
+        case '>':
+        case '*': return b == '=';
+        case '+': return b == '=' || b == '+';
+        case '-': return b == '=' || b == '-' || b == '>';
+        case '&':
+        case '|': return b == a;
+        default: return false;
+    }
 }
 
 void next_token(Lexer& lx, Token& t) {
@@ -88,7 +100,7 @@ void next_token(Lexer& lx, Token& t) {
         t.kind = NUMBER;
     } else if (lx.ch == '"' || lx.ch == '\'') {
         int quote = lx.ch;
-        t.kind = quote == '"' ? STRING : CHAR;
+        t.kind = quote == '"' ? STRING : CHAR;  // ?: з двох значень Kind лишається Kind
         take(lx, t);
         while (lx.ch != quote && lx.ch != -1 && lx.ch != '\n') {
             if (lx.ch == '\\') take(lx, t);

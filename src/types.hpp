@@ -14,7 +14,7 @@
 
 namespace kcc {
 
-enum class TypeKind { Void, Int, Bool, Char, Nullptr, Pointer, Reference, Array, Struct };
+enum class TypeKind { Void, Int, Bool, Char, Nullptr, Pointer, Reference, Array, Struct, Enum };
 
 struct Type;
 
@@ -35,12 +35,18 @@ struct StructInfo {
     bool complete = false;
 };
 
+// Перелік: enum Kind { A, B = 5, C }; — окремий тип, що зберігається як int.
+struct EnumInfo {
+    std::string_view name;
+};
+
 struct Type {
     TypeKind kind;
     const Type* pointee;  // для Pointer і Reference; для Array — тип елемента
     bool is_const;        // const на верхньому рівні цього типу (у масиву — у елемента)
     std::uint32_t count = 0;  // кількість елементів масиву
     const StructInfo* record = nullptr;  // для Struct
+    const EnumInfo* enumeration = nullptr;  // для Enum
 };
 
 inline const Type kVoid{TypeKind::Void, nullptr, false};
@@ -59,7 +65,9 @@ inline bool is_nullptr(const Type* t) { return t->kind == TypeKind::Nullptr; }
 inline bool is_array(const Type* t) { return t->kind == TypeKind::Array; }
 inline bool is_struct(const Type* t) { return t->kind == TypeKind::Struct; }
 inline bool is_aggregate(const Type* t) { return is_array(t) || is_struct(t); }
-inline bool is_arith(const Type* t) { return is_int(t) || is_bool(t) || is_char(t); }
+inline bool is_enum(const Type* t) { return t->kind == TypeKind::Enum; }
+// Цілі типи в арифметиці й порівняннях (enum тут стає int, як у C++).
+inline bool is_arith(const Type* t) { return is_int(t) || is_bool(t) || is_char(t) || is_enum(t); }
 
 // Тип найглибшого елемента: для int[2][3] — int.
 inline const Type* array_base(const Type* t) {
@@ -92,13 +100,14 @@ public:
     const Type* reference_to(const Type* referent);
     const Type* array_of(const Type* elem, std::uint32_t count);
     const Type* struct_type(const StructInfo* record, bool is_const = false);
+    const Type* enum_type(const EnumInfo* info, bool is_const = false);
 
 private:
     const Type* get(TypeKind kind, const Type* pointee, bool is_const, std::uint32_t count = 0,
-                    const StructInfo* record = nullptr);
+                    const StructInfo* record = nullptr, const EnumInfo* enumeration = nullptr);
 
     ChunkArena& arena_;
-    std::map<std::tuple<int, const Type*, bool, std::uint32_t, const StructInfo*>, const Type*> cache_;
+    std::map<std::tuple<int, const Type*, bool, std::uint32_t, const StructInfo*, const EnumInfo*>, const Type*> cache_;
 };
 
 }  // namespace kcc
