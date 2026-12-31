@@ -528,6 +528,18 @@ void close_block() {
     depth--;
 }
 
+void emit_null_check(int address_index) {
+    int runtime_error = find_func("kcc_runtime_error");
+    if (runtime_error < 0) error("немає імпорту kcc_runtime_error");
+    emit_local(OP_LOCAL_GET, address_index);
+    emit(OP_I32_EQZ);
+    open_block(OP_IF, BLOCK_EMPTY);
+    emit_const(3);  // Stage 0: kErrNullDeref
+    emit(OP_CALL);
+    buf_uleb(*code, static_cast<unsigned>(runtime_error));
+    close_block();
+}
+
 void emit_br(int op, int label) {
     emit(op);
     buf_uleb(*code, static_cast<unsigned>(depth - 1 - label));
@@ -703,19 +715,16 @@ Ty parse_unary() {
     }
     if (accept("*")) {
         Ty pointer_type = parse_unary();
-        if (pointer_type == TY_INT_PTR) {
-            emit_i32_load();
-            return TY_INT;
-        }
-        if (pointer_type == TY_BOOL_PTR) {
-            emit_i32_load();
-            return TY_BOOL;
-        }
-        if (pointer_type == TY_CHAR_PTR) {
-            emit_i32_load();
-            return TY_CHAR;
-        }
-        error("розіменовується лише типізований вказівник");
+        Ty target = pointer_type == TY_INT_PTR ? TY_INT :
+                    pointer_type == TY_BOOL_PTR ? TY_BOOL :
+                    pointer_type == TY_CHAR_PTR ? TY_CHAR : TY_VOID;
+        if (target == TY_VOID) error("розіменовується лише типізований вказівник");
+        int address = add_local("", TY_INT)->index;
+        emit_local(OP_LOCAL_SET, address);
+        emit_null_check(address);
+        emit_local(OP_LOCAL_GET, address);
+        emit_i32_load();
+        return target;
     }
     if (accept("-")) {
         emit_const(0);
@@ -898,9 +907,24 @@ Ty parse_assign() {
     return parse_or();
 }
 
+bool dereference_assignment_ahead() {
+    if (!is("*") || nxt.kind != IDENT) return false;
+    Lexer saved_lexer = lx;
+    Token saved_cur = cur;
+    Token saved_nxt = nxt;
+    Token third;
+    lex(third);
+    lx = saved_lexer;
+    cur = saved_cur;
+    nxt = saved_nxt;
+    return at_assign_op(third);
+}
+
 void parse_expr_stmt() {
-    // Запис через розіменований вказівник: *p = value.
-    if (accept("*")) {
+    // Запис через розіменований вказівник: лише форма *ім'я = значення.
+    // Звичайний вираз *p + 1 проходить загальним парсером.
+    if (dereference_assignment_ahead()) {
+        advance();  // *
         Ty pointer = parse_unary();
         Ty target;
         if (pointer == TY_INT_PTR) target = TY_INT;
@@ -908,21 +932,17 @@ void parse_expr_stmt() {
         else if (pointer == TY_CHAR_PTR) target = TY_CHAR;
         else error("записувати можна лише через типізований вказівник");
 
-        if (accept("=")) {
-            // Адреса й значення тимчасово живуть у wasm-локалях, бо store споживає обидва.
-            int address = add_local("", TY_INT)->index;
-            emit_local(OP_LOCAL_SET, address);
-            Ty value = parse_assign();
-            convert(value, target);
-            int temp = add_local("", TY_INT)->index;
-            emit_local(OP_LOCAL_SET, temp);
-            emit_local(OP_LOCAL_GET, address);
-            emit_local(OP_LOCAL_GET, temp);
-            emit_i32_store();
-        } else {
-            emit_i32_load();
-            emit(OP_DROP);
-        }
+        expect("=");
+        int address = add_local("", TY_INT)->index;
+        emit_local(OP_LOCAL_SET, address);
+        emit_null_check(address);
+        Ty value = parse_assign();
+        convert(value, target);
+        int temp = add_local("", TY_INT)->index;
+        emit_local(OP_LOCAL_SET, temp);
+        emit_local(OP_LOCAL_GET, address);
+        emit_local(OP_LOCAL_GET, temp);
+        emit_i32_store();
         return;
     }
     Ty t = parse_assign();
