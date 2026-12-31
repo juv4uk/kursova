@@ -35,6 +35,16 @@ target_link_libraries(kursova PRIVATE kursova_lib)
 add_executable(kcc ${CMAKE_SOURCE_DIR}/src/kcc_main.cpp)
 target_link_libraries(kcc PRIVATE kursova_lib)
 
+# Stage 0 збирає компілятор Stage 1 мовою kcc у самостійний WebAssembly-модуль.
+set(KCC_STAGE1_WASM ${CMAKE_BINARY_DIR}/kcc-stage1.wasm)
+add_custom_command(
+  OUTPUT ${KCC_STAGE1_WASM}
+  COMMAND $<TARGET_FILE:kcc> ${CMAKE_SOURCE_DIR}/self/kcc.cpp -o ${KCC_STAGE1_WASM}
+  DEPENDS kcc ${CMAKE_SOURCE_DIR}/self/kcc.cpp
+  COMMENT "Зібрати компілятор Stage 1 засобами Stage 0"
+  VERBATIM)
+add_custom_target(kcc-stage1 DEPENDS ${KCC_STAGE1_WASM})
+
 # те, що потрібно компілятору в збірці під wasm32 (без драйвера й сторінок)
 set(KCC_CORE_SOURCES
   src/arena.cpp
