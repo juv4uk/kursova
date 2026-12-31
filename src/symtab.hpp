@@ -13,16 +13,16 @@
 namespace kcc {
 
 struct FuncDecl;
+struct LocalVar;
 
 enum class SymKind { Var, Func };
 
 struct Symbol {
     std::string_view name;  // інтернований: порівнюємо за адресою
     SymKind kind;
-    const Type* type;
-    std::uint32_t local;  // для змінних
-    FuncDecl* func;       // для функцій
-    Symbol* next;         // наступний символ тієї ж області
+    LocalVar* var;   // для змінних (живе в арені, а символ — у пулі)
+    FuncDecl* func;  // для функцій
+    Symbol* next;    // наступний символ тієї ж області
 };
 
 class SymbolTable {
@@ -37,7 +37,7 @@ public:
     bool at_global_scope() const;
 
     // nullptr, якщо таке ім'я вже є в поточній області.
-    Symbol* declare_var(std::string_view name, const Type* type, std::uint32_t local);
+    Symbol* declare_var(std::string_view name, LocalVar* var);
     Symbol* declare_func(std::string_view name, FuncDecl* f);
     Symbol* lookup(std::string_view name) const;
 

@@ -1,7 +1,7 @@
 # Програма має НЕ скомпілюватися, а повідомлення — містити текст з
 # першого рядка файлу: "// expect-error: <текст>".
 file(MAKE_DIRECTORY ${WORK})
-file(STRINGS ${SRC} first LIMIT_COUNT 1)
+file(STRINGS ${SRC} first LIMIT_COUNT 1 ENCODING UTF-8)
 string(REGEX REPLACE "^// expect-error: *" "" expected "${first}")
 if("${expected}" STREQUAL "${first}")
   message(FATAL_ERROR "у ${SRC} немає рядка // expect-error:")

@@ -1,6 +1,6 @@
-// Дерево розбору. Усі вузли створює ChunkArena::make (placement new), жоден вузол
-// не має власного деструктора і не звільняється поштучно: дерево вмирає разом
-// з ареною одним махом. Списки дітей — Span<T*> на масиви в тій самій арені.
+// Дерево розбору. Усі вузли створює ChunkArena::make (placement new), жоден
+// вузол не має власного деструктора і не звільняється поштучно: дерево вмирає
+// разом з ареною одним махом. Списки дітей — Span<T*> на масиви в тій самій арені.
 #pragma once
 
 #include <cstdint>
@@ -15,8 +15,32 @@ namespace kcc {
 
 struct FuncDecl;
 
+// Змінна: локальна, параметр або глобальна. Де вона житиме, вирішує генератор:
+// у локалі wasm, якщо її адресу ніхто не бере, інакше — у кадрі на тіньовому
+// стеку в лінійній пам'яті (глобальні — завжди в пам'яті, за сталою адресою).
+struct LocalVar {
+    std::string_view name;
+    const Type* type;          // для посилання — Reference; зберігається як адреса
+    bool addressed = false;    // хтось бере &x або прив'язує посилання
+    bool is_global = false;
+    bool is_param = false;
+    std::uint32_t param_index = 0;
+    std::int32_t const_init = 0;  // початкове значення глобальної змінної
+    SrcLoc loc;
+};
+
 // ---------- вирази ----------
-enum class ExprKind { IntLit, BoolLit, Var, Unary, Binary, Logical, Conditional, Assign, IncDec, Call };
+enum class ExprKind {
+    IntLit, BoolLit, NullLit, Var, Unary, Binary, Logical, Conditional, Assign, IncDec, Call,
+    AddrOf,       // &lvalue
+    Deref,        // *ptr (lvalue)
+    PtrAdd,       // ptr ± int, крок — розмір елемента
+    PtrDiff,      // ptr - ptr, у елементах
+    Cast,         // reinterpret_cast і неявні перетворення без зміни бітів
+    Materialize,  // тимчасовий об'єкт для const T& з rvalue
+    New,          // new T, new T(v), new T(), new T[n]
+    Builtin,      // __builtin_*
+};
 
 struct Expr {
     ExprKind kind;
@@ -31,8 +55,7 @@ struct BoolLit : Expr {
     bool value;
 };
 struct VarRef : Expr {
-    std::string_view name;
-    std::uint32_t local;  // номер локальної змінної у функції
+    LocalVar* var;  // для змінної-посилання тип вузла — вказівник на referent
 };
 struct Unary : Expr {
     Tok op;  // Plus, Minus, Not
@@ -54,22 +77,58 @@ struct Conditional : Expr {  // cond ? a : b
     Expr* else_value;
 };
 struct Assign : Expr {
-    Tok op;  // = += -= *= /= %=
-    VarRef* target;
+    Tok op;        // = += -= *= /= %=
+    Expr* target;  // lvalue: VarRef або Deref
     Expr* value;
 };
 struct IncDec : Expr {
     bool increment;
     bool prefix;
-    VarRef* target;
+    Expr* target;  // lvalue типу int або вказівник
 };
 struct Call : Expr {
     FuncDecl* callee;
-    Span<Expr*> args;
+    Span<Expr*> args;  // параметри-посилання вже перетворено на адреси
+};
+struct AddrOf : Expr {
+    Expr* operand;  // lvalue
+};
+struct Deref : Expr {
+    Expr* pointer;
+    bool from_reference;  // неявне розіменування змінної-посилання: без перевірки на nullptr
+};
+struct PtrAdd : Expr {
+    Expr* pointer;
+    Expr* offset;
+    bool subtract;
+};
+struct PtrDiff : Expr {
+    Expr* lhs;
+    Expr* rhs;
+};
+struct Cast : Expr {
+    Expr* operand;
+};
+struct Materialize : Expr {
+    LocalVar* temp;  // прихована змінна в кадрі
+    Expr* value;
+};
+struct NewExpr : Expr {
+    const Type* elem;
+    Expr* count;  // nullptr для new T
+    Expr* init;   // new T(v)
+    bool zero;    // new T() і new T[n]()
+    FuncDecl* allocator;
+    FuncDecl* zero_fill;
+};
+enum class BuiltinKind { MemorySize, MemoryGrow, HeapBase };
+struct Builtin : Expr {
+    BuiltinKind which;
+    Expr* arg;  // для MemoryGrow
 };
 
 // ---------- інструкції ----------
-enum class StmtKind { Block, VarDecl, ExprStmt, If, While, For, Return, Break, Continue };
+enum class StmtKind { Block, VarDecl, ExprStmt, If, While, For, Return, Break, Continue, Delete };
 
 struct Stmt {
     StmtKind kind;
@@ -80,10 +139,8 @@ struct Block : Stmt {
     Span<Stmt*> body;
 };
 struct VarDecl : Stmt {
-    std::string_view name;
-    const Type* type;
-    std::uint32_t local;
-    Expr* init;  // може бути nullptr
+    LocalVar* var;
+    Expr* init;  // може бути nullptr; для посилання — адреса
 };
 struct ExprStmt : Stmt {
     Expr* expr;
@@ -106,26 +163,32 @@ struct For : Stmt {
 struct Return : Stmt {
     Expr* value;  // nullptr для void
 };
-
-// ---------- верхній рівень ----------
-struct Param {
-    std::string_view name;
-    const Type* type;
+struct DeleteStmt : Stmt {
+    Expr* pointer;
+    bool array;
+    FuncDecl* deallocator;
 };
 
+// ---------- верхній рівень ----------
 struct FuncDecl {
     std::string_view name;
     const Type* ret;
-    Span<Param> params;
-    Block* body = nullptr;      // nullptr — лише оголошення (імпорт із JS)
-    std::uint32_t num_locals = 0;  // параметри + локальні змінні
-    bool used = false;          // чи викликається десь
+    Span<const Type*> param_types;
+    Span<LocalVar*> params;   // заповнюються з визначення
+    Span<LocalVar*> locals;   // усі змінні функції: параметри, локальні, тимчасові
+    Block* body = nullptr;    // nullptr — лише оголошення (імпорт із JS)
+    bool used = false;        // чи викликається десь
     bool extern_c = false;
+    bool runtime = false;     // з вбудованого рантайму (прелюдії)
     SrcLoc loc;
 };
 
 struct Program {
-    Span<FuncDecl*> funcs;  // у порядку першого оголошення
+    Span<FuncDecl*> funcs;    // у порядку першого оголошення
+    Span<LocalVar*> globals;
+    FuncDecl* main = nullptr;
+    FuncDecl* runtime_error = nullptr;  // імпорт kcc_runtime_error
+    Span<FuncDecl*> heap_exports;       // статистика купи для сторінки
 };
 
 }  // namespace kcc

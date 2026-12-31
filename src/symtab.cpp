@@ -3,8 +3,10 @@
 namespace kcc {
 
 namespace {
+// Імена з лексера інтерновані, тож зазвичай вистачає порівняти адреси;
+// рядок порівнюємо, лише коли ім'я прийшло не з лексера (рантайм-функції).
 bool same_name(std::string_view a, std::string_view b) {
-    return a.data() == b.data() && a.size() == b.size();
+    return a.size() == b.size() && (a.data() == b.data() || a == b);
 }
 }  // namespace
 
@@ -43,12 +45,12 @@ Symbol* SymbolTable::add(Symbol sym) {
     return p;
 }
 
-Symbol* SymbolTable::declare_var(std::string_view name, const Type* type, std::uint32_t local) {
-    return add(Symbol{name, SymKind::Var, type, local, nullptr, nullptr});
+Symbol* SymbolTable::declare_var(std::string_view name, LocalVar* var) {
+    return add(Symbol{name, SymKind::Var, var, nullptr, nullptr});
 }
 
 Symbol* SymbolTable::declare_func(std::string_view name, FuncDecl* f) {
-    return add(Symbol{name, SymKind::Func, nullptr, 0, f, nullptr});
+    return add(Symbol{name, SymKind::Func, nullptr, f, nullptr});
 }
 
 Symbol* SymbolTable::lookup(std::string_view name) const {

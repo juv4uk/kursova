@@ -1,14 +1,27 @@
 // Генерація WebAssembly (MVP, лише i32).
 //
-// int і bool обидва лягають в i32 (bool — 0 або 1). Локальні змінні — це
-// локали wasm-функції: параметри мають номери 0..n-1, далі решта змінних.
-// Функції, які лише оголошено, стають імпортами з модуля "env" (їх дає JS).
-// Модуль також оголошує пам'ять на одну сторінку й експортує її як "memory":
-// вона знадобиться для купи, коли з'являться new/delete.
+// int, bool, вказівники й посилання — усе це i32 (bool — 0 або 1, вказівник
+// і посилання — адреса в лінійній пам'яті). Змінна живе в локалі wasm, поки
+// ніхто не бере її адресу; інакше вона переїжджає в кадр функції на тіньовому
+// стеку в лінійній пам'яті. Глобальні змінні лежать у пам'яті за сталими
+// адресами, а початкові значення приходять секцією даних.
+//
+// Карта пам'яті:
+//   [0, 16)                 — нічия: сюди вказує nullptr
+//   [16, globals_end)       — глобальні змінні
+//   [globals_end, heap)     — тіньовий стек (64 КіБ), росте вниз, $sp — вершина
+//   [heap, ...)             — купа для new/delete (алокатор у прелюдії), росте
+//                             через memory.grow
+//
+// Захист: перевірка переповнення стека в пролозі, перевірка nullptr при
+// розіменуванні, «паливо» на зворотних переходах циклів, щоб нескінченний цикл
+// не вішав сторінку. Помилки йдуть в імпорт env.kcc_runtime_error(code).
+#include <algorithm>
 #include <cassert>
 #include <map>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 
 #include "backend.hpp"
 
@@ -31,14 +44,26 @@ enum : std::uint8_t {
     OP_LOCAL_GET = 0x20,
     OP_LOCAL_SET = 0x21,
     OP_LOCAL_TEE = 0x22,
+    OP_GLOBAL_GET = 0x23,
+    OP_GLOBAL_SET = 0x24,
+    OP_I32_LOAD = 0x28,
+    OP_I32_LOAD8_U = 0x2d,
+    OP_I32_STORE = 0x36,
+    OP_I32_STORE8 = 0x3a,
+    OP_MEMORY_SIZE = 0x3f,
+    OP_MEMORY_GROW = 0x40,
     OP_I32_CONST = 0x41,
     OP_I32_EQZ = 0x45,
     OP_I32_EQ = 0x46,
     OP_I32_NE = 0x47,
     OP_I32_LT_S = 0x48,
+    OP_I32_LT_U = 0x49,
     OP_I32_GT_S = 0x4a,
+    OP_I32_GT_U = 0x4b,
     OP_I32_LE_S = 0x4c,
+    OP_I32_LE_U = 0x4d,
     OP_I32_GE_S = 0x4e,
+    OP_I32_GE_U = 0x4f,
     OP_I32_ADD = 0x6a,
     OP_I32_SUB = 0x6b,
     OP_I32_MUL = 0x6c,
@@ -47,6 +72,19 @@ enum : std::uint8_t {
 };
 constexpr std::uint8_t kI32 = 0x7f;
 constexpr std::uint8_t kEmptyBlock = 0x40;
+
+// Коди помилок часу виконання (тексти — на сторінці й у node-запускачі).
+enum RuntimeError : std::int32_t {
+    kErrFuel = 1,         // цикл крутиться надто довго
+    kErrStackOverflow = 2,
+    kErrNullDeref = 3,
+};
+
+constexpr std::uint32_t kGlobalsStart = 16;
+constexpr std::uint32_t kStackSize = 64 * 1024;
+constexpr std::int32_t kFuel = 1000000000;  // зворотних переходів циклів на один запуск
+constexpr std::uint32_t kGlobalSp = 0;
+constexpr std::uint32_t kGlobalFuel = 1;
 
 using Bytes = std::vector<std::uint8_t>;
 
@@ -64,7 +102,7 @@ void put_s32(Bytes& b, std::int32_t v) {  // signed LEB128
     while (more) {
         std::uint8_t byte = v & 0x7f;
         v >>= 7;  // арифметичний зсув
-        bool sign = byte & 0x40;
+        bool sign = (byte & 0x40) != 0;
         if ((v == 0 && !sign) || (v == -1 && sign))
             more = false;
         else
@@ -84,14 +122,18 @@ void put_section(Bytes& out, std::uint8_t id, const Bytes& payload) {
     out.insert(out.end(), payload.begin(), payload.end());
 }
 
-const char* binop_text(std::uint8_t op) {
+const char* op_text(std::uint8_t op) {
     switch (op) {
         case OP_I32_EQ: return "i32.eq";
         case OP_I32_NE: return "i32.ne";
         case OP_I32_LT_S: return "i32.lt_s";
+        case OP_I32_LT_U: return "i32.lt_u";
         case OP_I32_GT_S: return "i32.gt_s";
+        case OP_I32_GT_U: return "i32.gt_u";
         case OP_I32_LE_S: return "i32.le_s";
+        case OP_I32_LE_U: return "i32.le_u";
         case OP_I32_GE_S: return "i32.ge_s";
+        case OP_I32_GE_U: return "i32.ge_u";
         case OP_I32_ADD: return "i32.add";
         case OP_I32_SUB: return "i32.sub";
         case OP_I32_MUL: return "i32.mul";
@@ -105,7 +147,7 @@ const char* binop_text(std::uint8_t op) {
     return "?";
 }
 
-std::uint8_t arith_op(Tok t) {
+std::uint8_t arith_op(Tok t, bool unsigned_cmp) {
     switch (t) {
         case Tok::Plus: case Tok::PlusAssign: return OP_I32_ADD;
         case Tok::Minus: case Tok::MinusAssign: return OP_I32_SUB;
@@ -114,51 +156,236 @@ std::uint8_t arith_op(Tok t) {
         case Tok::Percent: case Tok::PercentAssign: return OP_I32_REM_S;
         case Tok::Eq: return OP_I32_EQ;
         case Tok::Ne: return OP_I32_NE;
-        case Tok::Lt: return OP_I32_LT_S;
-        case Tok::Le: return OP_I32_LE_S;
-        case Tok::Gt: return OP_I32_GT_S;
-        case Tok::Ge: return OP_I32_GE_S;
+        case Tok::Lt: return unsigned_cmp ? OP_I32_LT_U : OP_I32_LT_S;
+        case Tok::Le: return unsigned_cmp ? OP_I32_LE_U : OP_I32_LE_S;
+        case Tok::Gt: return unsigned_cmp ? OP_I32_GT_U : OP_I32_GT_S;
+        case Tok::Ge: return unsigned_cmp ? OP_I32_GE_U : OP_I32_GE_S;
         default: assert(false); return OP_UNREACHABLE;
     }
 }
 
-// Генерує тіло однієї функції: байти + (за бажанням) рядки WAT.
+bool is_address(const Type* t) { return is_pointer(t) || is_nullptr(t); }
+
+// Скільки байтів займає змінна в пам'яті (посилання — адреса, 4 байти).
+std::uint32_t storage_size(const Type* t) { return is_ref(t) ? 4 : size_of(t); }
+
+struct MemoryLayout {
+    std::unordered_map<const LocalVar*, std::uint32_t> global_addr;
+    Bytes data;  // вміст [kGlobalsStart, globals_end)
+    std::uint32_t globals_end = kGlobalsStart;
+    std::uint32_t stack_limit = 0;
+    std::uint32_t stack_top = 0;
+    std::uint32_t heap_base = 0;
+    std::uint32_t pages = 1;
+};
+
+// ----------------------------------------------------------------- досяжність
+
+class CallCollector {
+public:
+    std::unordered_set<const FuncDecl*> seen;
+    std::vector<const FuncDecl*> stack;
+
+    void add(const FuncDecl* f) {
+        if (f && seen.insert(f).second) stack.push_back(f);
+    }
+    void stmt(const Stmt* s) {
+        if (!s) return;
+        switch (s->kind) {
+            case StmtKind::Block:
+                for (const Stmt* c : static_cast<const Block*>(s)->body) stmt(c);
+                break;
+            case StmtKind::VarDecl: expr(static_cast<const VarDecl*>(s)->init); break;
+            case StmtKind::ExprStmt: expr(static_cast<const ExprStmt*>(s)->expr); break;
+            case StmtKind::If: {
+                auto* i = static_cast<const If*>(s);
+                expr(i->cond);
+                stmt(i->then_branch);
+                stmt(i->else_branch);
+                break;
+            }
+            case StmtKind::While: {
+                auto* w = static_cast<const While*>(s);
+                expr(w->cond);
+                stmt(w->body);
+                break;
+            }
+            case StmtKind::For: {
+                auto* f = static_cast<const For*>(s);
+                stmt(f->init);
+                expr(f->cond);
+                expr(f->step);
+                stmt(f->body);
+                break;
+            }
+            case StmtKind::Return: expr(static_cast<const Return*>(s)->value); break;
+            case StmtKind::Delete: {
+                auto* d = static_cast<const DeleteStmt*>(s);
+                expr(d->pointer);
+                add(d->deallocator);
+                break;
+            }
+            case StmtKind::Break:
+            case StmtKind::Continue: break;
+        }
+    }
+    void expr(const Expr* e) {
+        if (!e) return;
+        switch (e->kind) {
+            case ExprKind::IntLit:
+            case ExprKind::BoolLit:
+            case ExprKind::NullLit:
+            case ExprKind::Var: break;
+            case ExprKind::Unary: expr(static_cast<const Unary*>(e)->operand); break;
+            case ExprKind::Binary: {
+                auto* b = static_cast<const Binary*>(e);
+                expr(b->lhs);
+                expr(b->rhs);
+                break;
+            }
+            case ExprKind::Logical: {
+                auto* b = static_cast<const Logical*>(e);
+                expr(b->lhs);
+                expr(b->rhs);
+                break;
+            }
+            case ExprKind::Conditional: {
+                auto* c = static_cast<const Conditional*>(e);
+                expr(c->cond);
+                expr(c->then_value);
+                expr(c->else_value);
+                break;
+            }
+            case ExprKind::Assign: {
+                auto* a = static_cast<const Assign*>(e);
+                expr(a->target);
+                expr(a->value);
+                break;
+            }
+            case ExprKind::IncDec: expr(static_cast<const IncDec*>(e)->target); break;
+            case ExprKind::Call: {
+                auto* c = static_cast<const Call*>(e);
+                add(c->callee);
+                for (const Expr* a : c->args) expr(a);
+                break;
+            }
+            case ExprKind::AddrOf: expr(static_cast<const AddrOf*>(e)->operand); break;
+            case ExprKind::Deref: expr(static_cast<const Deref*>(e)->pointer); break;
+            case ExprKind::PtrAdd: {
+                auto* p = static_cast<const PtrAdd*>(e);
+                expr(p->pointer);
+                expr(p->offset);
+                break;
+            }
+            case ExprKind::PtrDiff: {
+                auto* p = static_cast<const PtrDiff*>(e);
+                expr(p->lhs);
+                expr(p->rhs);
+                break;
+            }
+            case ExprKind::Cast: expr(static_cast<const Cast*>(e)->operand); break;
+            case ExprKind::Materialize: expr(static_cast<const Materialize*>(e)->value); break;
+            case ExprKind::New: {
+                auto* n = static_cast<const NewExpr*>(e);
+                expr(n->count);
+                expr(n->init);
+                add(n->allocator);
+                add(n->zero_fill);
+                break;
+            }
+            case ExprKind::Builtin: expr(static_cast<const Builtin*>(e)->arg); break;
+        }
+    }
+};
+
+// ----------------------------------------------------------------- тіло функції
+
+struct Storage {
+    bool in_memory;       // кадр (in_memory && !global) або глобальна змінна
+    bool global;
+    std::uint32_t index;  // номер локалі wasm, зміщення в кадрі або адреса
+};
+
 class FuncEmitter {
 public:
-    FuncEmitter(const std::unordered_map<const FuncDecl*, std::uint32_t>& index, bool with_text)
-        : index_(index), with_text_(with_text) {}
+    FuncEmitter(const std::unordered_map<const FuncDecl*, std::uint32_t>& index, const MemoryLayout& layout,
+                const FuncDecl* runtime_error, bool with_text)
+        : index_(index), layout_(layout), runtime_error_(runtime_error), with_text_(with_text) {}
 
     Bytes code;
     std::string text;
+    std::uint32_t extra_locals = 0;  // локалі понад параметри
+    std::uint32_t frame_size = 0;
 
     void emit_function(const FuncDecl& f) {
         ret_ = f.ret;
         depth_ = 1;
+        const auto nparams = static_cast<std::uint32_t>(f.params.size());
+        next_local_ = nparams;
+
+        // Розкласти змінні: локалі wasm або кадр у пам'яті.
+        for (const LocalVar* v : f.locals) {
+            if (v->addressed) {
+                std::uint32_t size = storage_size(v->type);
+                frame_size = (frame_size + size - 1) / size * size;
+                storage_[v] = Storage{true, false, frame_size};
+                frame_size += size;
+            } else if (v->is_param) {
+                storage_[v] = Storage{false, false, v->param_index};
+            } else {
+                storage_[v] = Storage{false, false, next_local_++};
+            }
+        }
+        frame_size = (frame_size + 15) / 16 * 16;  // $sp лишається вирівняним на 16
+
+        if (frame_size) {
+            fp_ = next_local_++;
+            line(";; пролог: кадр " + std::to_string(frame_size) + " Б на тіньовому стеку");
+            global_op(OP_GLOBAL_GET, kGlobalSp);
+            const_i32(static_cast<std::int32_t>(frame_size));
+            op(OP_I32_SUB);
+            local_op(OP_LOCAL_TEE, fp_);
+            global_op(OP_GLOBAL_SET, kGlobalSp);
+            local_op(OP_LOCAL_GET, fp_);
+            const_i32(static_cast<std::int32_t>(layout_.stack_limit));
+            op(OP_I32_LT_U);
+            runtime_check(kErrStackOverflow);
+            for (const LocalVar* v : f.params) {
+                const Storage& s = storage_.at(v);
+                if (!s.in_memory) continue;
+                local_op(OP_LOCAL_GET, fp_);
+                local_op(OP_LOCAL_GET, v->param_index);
+                store(v->type, s.index);
+            }
+        }
+
         gen_block_items(*f.body);
-        if (f.ret != &kVoid) {
+        if (!is_void(f.ret)) {
             // Дійшли до кінця без return: main повертає 0 (правило C++),
             // для інших функцій це невизначена поведінка — теж даємо 0.
             const_i32(0);
         }
+        restore_sp();
+        extra_locals = next_local_ - nparams;
         // кінцевий 'end' тіла додає викликач
     }
 
 private:
     struct LoopLabels {
-        std::size_t break_depth;     // глибина блоку, що виходить з циклу
-        std::size_t continue_depth;  // глибина блоку, що веде на крок/умову
+        std::size_t break_depth;
+        std::size_t continue_depth;
     };
 
+    // ------------------------------------------------ низький рівень
     void line(const std::string& s) {
         if (!with_text_) return;
         text.append(depth_ * 2 + 2, ' ');
         text += s;
         text += '\n';
     }
-
     void op(std::uint8_t o) {
         code.push_back(o);
-        line(binop_text(o));
+        line(op_text(o));
     }
     void const_i32(std::int32_t v) {
         code.push_back(OP_I32_CONST);
@@ -170,6 +397,27 @@ private:
         put_u32(code, idx);
         const char* n = o == OP_LOCAL_GET ? "local.get " : o == OP_LOCAL_SET ? "local.set " : "local.tee ";
         line(n + std::to_string(idx));
+    }
+    void global_op(std::uint8_t o, std::uint32_t idx) {
+        code.push_back(o);
+        put_u32(code, idx);
+        line(std::string(o == OP_GLOBAL_GET ? "global.get " : "global.set ") + (idx == kGlobalSp ? "$sp" : "$fuel"));
+    }
+    void mem_op(std::uint8_t o, std::uint32_t align_log2, std::uint32_t offset) {
+        code.push_back(o);
+        put_u32(code, align_log2);
+        put_u32(code, offset);
+        const char* n = o == OP_I32_LOAD ? "i32.load" : o == OP_I32_LOAD8_U ? "i32.load8_u"
+                      : o == OP_I32_STORE ? "i32.store" : "i32.store8";
+        line(std::string(n) + (offset ? " offset=" + std::to_string(offset) : ""));
+    }
+    void load(const Type* t, std::uint32_t offset = 0) {
+        if (storage_size(t) == 1) mem_op(OP_I32_LOAD8_U, 0, offset);
+        else mem_op(OP_I32_LOAD, 2, offset);
+    }
+    void store(const Type* t, std::uint32_t offset = 0) {
+        if (storage_size(t) == 1) mem_op(OP_I32_STORE8, 0, offset);
+        else mem_op(OP_I32_STORE, 2, offset);
     }
     void call(const FuncDecl* f) {
         code.push_back(OP_CALL);
@@ -194,22 +442,106 @@ private:
         code.push_back(OP_END);
         line("end");
     }
-    // Перехід на мітку, відкриту на глибині target (рахуємо від тіла функції).
     void br(std::uint8_t o, std::size_t target) {
         std::uint32_t rel = static_cast<std::uint32_t>(depth_ - 1 - target);
         code.push_back(o);
         put_u32(code, rel);
         line(std::string(o == OP_BR ? "br " : "br_if ") + std::to_string(rel));
     }
+    // Умова на стеку: якщо істинна — помилка часу виконання з кодом code.
+    void runtime_check(std::int32_t err) {
+        open(OP_IF, kEmptyBlock);
+        const_i32(err);
+        call(runtime_error_);
+        end();
+    }
+    void restore_sp() {
+        if (!frame_size) return;
+        local_op(OP_LOCAL_GET, fp_);
+        const_i32(static_cast<std::int32_t>(frame_size));
+        op(OP_I32_ADD);
+        global_op(OP_GLOBAL_SET, kGlobalSp);
+    }
 
-    // ---------------- вирази
+    std::uint32_t acquire_temp() {
+        if (!free_temps_.empty()) {
+            std::uint32_t t = free_temps_.back();
+            free_temps_.pop_back();
+            return t;
+        }
+        return next_local_++;
+    }
+    void release_temp(std::uint32_t t) { free_temps_.push_back(t); }
 
-    // Обчислити e і привести до типу target (int -> bool дає 0/1).
+    // ------------------------------------------------ змінні й lvalue
+    const Storage& where(const LocalVar* v) {
+        auto it = storage_.find(v);
+        if (it != storage_.end()) return it->second;
+        assert(v->is_global);
+        Storage s{true, true, layout_.global_addr.at(v)};
+        return storage_.emplace(v, s).first->second;
+    }
+
+    // Lvalue, що живе в локалі wasm: повертає її номер.
+    bool wasm_local(const Expr* lv, std::uint32_t& idx) {
+        if (lv->kind != ExprKind::Var) return false;
+        const Storage& s = where(static_cast<const VarRef*>(lv)->var);
+        if (s.in_memory) return false;
+        idx = s.index;
+        return true;
+    }
+
+    void var_address(const LocalVar* v) {
+        const Storage& s = where(v);
+        assert(s.in_memory);
+        if (s.global) {
+            const_i32(static_cast<std::int32_t>(s.index));
+            return;
+        }
+        local_op(OP_LOCAL_GET, fp_);
+        if (s.index) {
+            const_i32(static_cast<std::int32_t>(s.index));
+            op(OP_I32_ADD);
+        }
+    }
+
+    // Адреса на стеку -> та сама адреса, або помилка, якщо це nullptr.
+    void null_check() {
+        std::uint32_t t = acquire_temp();
+        local_op(OP_LOCAL_TEE, t);
+        op(OP_I32_EQZ);
+        runtime_check(kErrNullDeref);
+        local_op(OP_LOCAL_GET, t);
+        release_temp(t);
+    }
+
+    void gen_addr(const Expr* lv) {
+        if (lv->kind == ExprKind::Var) {
+            var_address(static_cast<const VarRef*>(lv)->var);
+        } else {
+            assert(lv->kind == ExprKind::Deref);
+            auto* d = static_cast<const Deref*>(lv);
+            gen(d->pointer);
+            if (!d->from_reference) null_check();
+        }
+    }
+
+    // ------------------------------------------------ вирази
+
+    // Обчислити e і привести до типу target (int чи вказівник -> bool дає 0/1).
     void gen_as(const Expr* e, const Type* target) {
         gen(e);
-        if (target == &kBool && e->type == &kInt) {
+        if (is_bool(target) && !is_bool(e->type)) {
             const_i32(0);
             op(OP_I32_NE);
+        }
+    }
+
+    void scale(const Type* pointer_type) {
+        std::uint32_t size = size_of(pointer_type->pointee);
+        if (size != 1) {
+            const_i32(static_cast<std::int32_t>(size));
+            op(OP_I32_MUL);
         }
     }
 
@@ -217,7 +549,21 @@ private:
         switch (e->kind) {
             case ExprKind::IntLit: const_i32(static_cast<const IntLit*>(e)->value); break;
             case ExprKind::BoolLit: const_i32(static_cast<const BoolLit*>(e)->value ? 1 : 0); break;
-            case ExprKind::Var: local_op(OP_LOCAL_GET, static_cast<const VarRef*>(e)->local); break;
+            case ExprKind::NullLit: const_i32(0); break;
+            case ExprKind::Var: {
+                const LocalVar* v = static_cast<const VarRef*>(e)->var;
+                const Storage& s = where(v);
+                if (!s.in_memory) {
+                    local_op(OP_LOCAL_GET, s.index);
+                } else if (s.global) {
+                    const_i32(static_cast<std::int32_t>(s.index));
+                    load(v->type);
+                } else {
+                    local_op(OP_LOCAL_GET, fp_);
+                    load(v->type, s.index);
+                }
+                break;
+            }
             case ExprKind::Unary: {
                 auto* u = static_cast<const Unary*>(e);
                 if (u->op == Tok::Minus) {
@@ -236,7 +582,7 @@ private:
                 auto* b = static_cast<const Binary*>(e);
                 gen(b->lhs);
                 gen(b->rhs);
-                op(arith_op(b->op));
+                op(arith_op(b->op, is_address(b->lhs->type) || is_address(b->rhs->type)));
                 break;
             }
             case ExprKind::Logical: {
@@ -265,42 +611,189 @@ private:
                 end();
                 break;
             }
-            case ExprKind::Assign: {
-                auto* a = static_cast<const Assign*>(e);
-                if (a->op == Tok::Assign) {
-                    gen_as(a->value, a->target->type);
-                } else {
-                    local_op(OP_LOCAL_GET, a->target->local);
-                    gen(a->value);
-                    op(arith_op(a->op));
-                    if (a->target->type == &kBool) {
-                        const_i32(0);
-                        op(OP_I32_NE);
-                    }
-                }
-                local_op(OP_LOCAL_TEE, a->target->local);
-                break;
-            }
-            case ExprKind::IncDec: {
-                auto* x = static_cast<const IncDec*>(e);
-                std::uint32_t idx = x->target->local;
-                if (!x->prefix) local_op(OP_LOCAL_GET, idx);  // старе значення — результат
-                local_op(OP_LOCAL_GET, idx);
-                const_i32(1);
-                op(x->increment ? OP_I32_ADD : OP_I32_SUB);
-                local_op(x->prefix ? OP_LOCAL_TEE : OP_LOCAL_SET, idx);
-                break;
-            }
+            case ExprKind::Assign: gen_assign(static_cast<const Assign*>(e)); break;
+            case ExprKind::IncDec: gen_incdec(static_cast<const IncDec*>(e)); break;
             case ExprKind::Call: {
                 auto* c = static_cast<const Call*>(e);
-                for (std::size_t i = 0; i < c->args.size(); ++i) gen_as(c->args[i], c->callee->params[i].type);
+                for (std::size_t i = 0; i < c->args.size(); ++i) {
+                    const Type* pt = c->callee->param_types[i];
+                    if (is_ref(pt)) gen(c->args[i]);  // уже адреса
+                    else gen_as(c->args[i], pt);
+                }
                 call(c->callee);
+                break;
+            }
+            case ExprKind::AddrOf: gen_addr(static_cast<const AddrOf*>(e)->operand); break;
+            case ExprKind::Deref:
+                gen_addr(e);
+                load(e->type);
+                break;
+            case ExprKind::PtrAdd: {
+                auto* p = static_cast<const PtrAdd*>(e);
+                gen(p->pointer);
+                gen(p->offset);
+                scale(p->type);
+                op(p->subtract ? OP_I32_SUB : OP_I32_ADD);
+                break;
+            }
+            case ExprKind::PtrDiff: {
+                auto* p = static_cast<const PtrDiff*>(e);
+                gen(p->lhs);
+                gen(p->rhs);
+                op(OP_I32_SUB);
+                std::uint32_t size = size_of(p->lhs->type->pointee);
+                if (size != 1) {
+                    const_i32(static_cast<std::int32_t>(size));
+                    op(OP_I32_DIV_S);
+                }
+                break;
+            }
+            case ExprKind::Cast: gen_as(static_cast<const Cast*>(e)->operand, e->type); break;
+            case ExprKind::Materialize: {
+                auto* m = static_cast<const Materialize*>(e);
+                const Storage& s = where(m->temp);
+                local_op(OP_LOCAL_GET, fp_);
+                gen_as(m->value, m->temp->type);
+                store(m->temp->type, s.index);
+                var_address(m->temp);
+                break;
+            }
+            case ExprKind::New: gen_new(static_cast<const NewExpr*>(e)); break;
+            case ExprKind::Builtin: {
+                auto* b = static_cast<const Builtin*>(e);
+                switch (b->which) {
+                    case BuiltinKind::MemorySize:
+                        code.push_back(OP_MEMORY_SIZE);
+                        code.push_back(0);
+                        line("memory.size");
+                        break;
+                    case BuiltinKind::MemoryGrow:
+                        gen(b->arg);
+                        code.push_back(OP_MEMORY_GROW);
+                        code.push_back(0);
+                        line("memory.grow");
+                        break;
+                    case BuiltinKind::HeapBase: const_i32(static_cast<std::int32_t>(layout_.heap_base)); break;
+                }
                 break;
             }
         }
     }
 
-    // ---------------- інструкції
+    // Нове значення для складеного присвоєння: поточне вже на стеку.
+    void apply_compound(Tok op_tok, const Type* target, const Expr* value) {
+        if (is_pointer(target)) {
+            gen(value);
+            scale(target);
+            op(op_tok == Tok::PlusAssign ? OP_I32_ADD : OP_I32_SUB);
+            return;
+        }
+        gen(value);
+        op(arith_op(op_tok, false));
+        if (is_bool(target)) {
+            const_i32(0);
+            op(OP_I32_NE);
+        }
+    }
+
+    void gen_assign(const Assign* a) {
+        const Type* tt = a->type;
+        std::uint32_t idx;
+        if (wasm_local(a->target, idx)) {
+            if (a->op == Tok::Assign) {
+                gen_as(a->value, tt);
+            } else {
+                local_op(OP_LOCAL_GET, idx);
+                apply_compound(a->op, tt, a->value);
+            }
+            local_op(OP_LOCAL_TEE, idx);
+            return;
+        }
+        gen_addr(a->target);
+        if (a->op == Tok::Assign) {
+            gen_as(a->value, tt);
+        } else {
+            std::uint32_t ta = acquire_temp();
+            local_op(OP_LOCAL_TEE, ta);
+            local_op(OP_LOCAL_GET, ta);
+            release_temp(ta);
+            load(tt);
+            apply_compound(a->op, tt, a->value);
+        }
+        std::uint32_t tv = acquire_temp();
+        local_op(OP_LOCAL_TEE, tv);
+        store(tt);
+        local_op(OP_LOCAL_GET, tv);
+        release_temp(tv);
+    }
+
+    void gen_incdec(const IncDec* x) {
+        const Type* tt = x->type;
+        std::int32_t step = is_pointer(tt) ? static_cast<std::int32_t>(size_of(tt->pointee)) : 1;
+        std::uint8_t arith = x->increment ? OP_I32_ADD : OP_I32_SUB;
+        std::uint32_t idx;
+        if (wasm_local(x->target, idx)) {
+            if (!x->prefix) local_op(OP_LOCAL_GET, idx);  // старе значення — результат
+            local_op(OP_LOCAL_GET, idx);
+            const_i32(step);
+            op(arith);
+            local_op(x->prefix ? OP_LOCAL_TEE : OP_LOCAL_SET, idx);
+            return;
+        }
+        std::uint32_t ta = acquire_temp(), told = acquire_temp(), tnew = acquire_temp();
+        gen_addr(x->target);
+        local_op(OP_LOCAL_TEE, ta);
+        local_op(OP_LOCAL_GET, ta);
+        load(tt);
+        local_op(OP_LOCAL_TEE, told);
+        const_i32(step);
+        op(arith);
+        local_op(OP_LOCAL_TEE, tnew);
+        store(tt);
+        local_op(OP_LOCAL_GET, x->prefix ? tnew : told);
+        release_temp(tnew);
+        release_temp(told);
+        release_temp(ta);
+    }
+
+    void gen_new(const NewExpr* n) {
+        std::uint32_t elem_size = size_of(n->elem);
+        if (n->count) {
+            std::uint32_t tbytes = acquire_temp();
+            gen(n->count);
+            if (elem_size != 1) {
+                const_i32(static_cast<std::int32_t>(elem_size));
+                op(OP_I32_MUL);
+            }
+            local_op(OP_LOCAL_TEE, tbytes);
+            const_i32(2);  // вид: new[]
+            call(n->allocator);
+            if (n->zero_fill) {
+                std::uint32_t tp = acquire_temp();
+                local_op(OP_LOCAL_TEE, tp);
+                local_op(OP_LOCAL_GET, tbytes);
+                call(n->zero_fill);
+                local_op(OP_LOCAL_GET, tp);
+                release_temp(tp);
+            }
+            release_temp(tbytes);
+            return;
+        }
+        const_i32(static_cast<std::int32_t>(elem_size));
+        const_i32(1);  // вид: new
+        call(n->allocator);
+        if (n->init || n->zero) {
+            std::uint32_t tp = acquire_temp();
+            local_op(OP_LOCAL_TEE, tp);
+            if (n->init) gen_as(n->init, n->elem);
+            else const_i32(0);
+            store(n->elem);
+            local_op(OP_LOCAL_GET, tp);
+            release_temp(tp);
+        }
+    }
+
+    // ------------------------------------------------ інструкції
 
     void gen_block_items(const Block& b) {
         for (const Stmt* s : b.body) gen_stmt(s);
@@ -323,8 +816,18 @@ private:
         end();
         if (step) {
             gen(step);
-            if (step->type != &kVoid) op(OP_DROP);
+            if (!is_void(step->type)) op(OP_DROP);
         }
+        // паливо: кожен оберт циклу коштує одиницю
+        global_op(OP_GLOBAL_GET, kGlobalFuel);
+        const_i32(1);
+        op(OP_I32_SUB);
+        code.push_back(OP_GLOBAL_SET);
+        put_u32(code, kGlobalFuel);
+        line("global.set $fuel");
+        global_op(OP_GLOBAL_GET, kGlobalFuel);
+        op(OP_I32_EQZ);
+        runtime_check(kErrFuel);
         br(OP_BR, loop_depth);
         end();
         end();
@@ -335,17 +838,23 @@ private:
             case StmtKind::Block: gen_block_items(*static_cast<const Block*>(s)); break;
             case StmtKind::VarDecl: {
                 auto* d = static_cast<const VarDecl*>(s);
-                if (d->init)
-                    gen_as(d->init, d->type);
-                else
+                const Storage& st = where(d->var);
+                const Type* vt = is_ref(d->var->type) ? d->var->type : d->var->type;
+                if (st.in_memory) local_op(OP_LOCAL_GET, fp_);
+                if (!d->init)
                     const_i32(0);  // у C++ тут невизначене значення; ми даємо 0
-                local_op(OP_LOCAL_SET, d->local);
+                else if (is_ref(vt))
+                    gen(d->init);  // адреса
+                else
+                    gen_as(d->init, vt);
+                if (st.in_memory) store(vt, st.index);
+                else local_op(OP_LOCAL_SET, st.index);
                 break;
             }
             case StmtKind::ExprStmt: {
                 auto* x = static_cast<const ExprStmt*>(s);
                 gen(x->expr);
-                if (x->expr->type != &kVoid) op(OP_DROP);
+                if (!is_void(x->expr->type)) op(OP_DROP);
                 break;
             }
             case StmtKind::If: {
@@ -374,7 +883,15 @@ private:
             case StmtKind::Return: {
                 auto* r = static_cast<const Return*>(s);
                 if (r->value) gen_as(r->value, ret_);
+                restore_sp();
                 op(OP_RETURN);
+                break;
+            }
+            case StmtKind::Delete: {
+                auto* d = static_cast<const DeleteStmt*>(s);
+                gen(d->pointer);
+                const_i32(d->array ? 2 : 1);
+                call(d->deallocator);
                 break;
             }
             case StmtKind::Break: br(OP_BR, loops_.back().break_depth); break;
@@ -383,21 +900,61 @@ private:
     }
 
     const std::unordered_map<const FuncDecl*, std::uint32_t>& index_;
+    const MemoryLayout& layout_;
+    const FuncDecl* runtime_error_;
     bool with_text_;
     const Type* ret_ = nullptr;
     std::size_t depth_ = 1;  // 1 = тіло функції (неявний блок)
     std::vector<LoopLabels> loops_;
+    std::unordered_map<const LocalVar*, Storage> storage_;
+    std::uint32_t next_local_ = 0;
+    std::uint32_t fp_ = 0;
+    std::vector<std::uint32_t> free_temps_;
 };
 
 std::string signature_text(const FuncDecl& f, bool with_names) {
     std::string s;
-    for (std::size_t i = 0; i < f.params.size(); ++i) {
-        if (with_names && !f.params[i].name.empty())
-            s += " (param $" + std::string(f.params[i].name) + " i32)";
+    for (std::size_t i = 0; i < f.param_types.size(); ++i) {
+        if (with_names && i < f.params.size() && !f.params[i]->name.empty())
+            s += " (param $" + std::string(f.params[i]->name) + " i32)";
         else
             s += " (param i32)";
     }
-    if (f.ret != &kVoid) s += " (result i32)";
+    if (!is_void(f.ret)) s += " (result i32)";
+    return s;
+}
+
+MemoryLayout lay_out_memory(const Program& program) {
+    MemoryLayout m;
+    std::uint32_t addr = kGlobalsStart;
+    for (const LocalVar* g : program.globals) {
+        std::uint32_t size = storage_size(g->type);
+        addr = (addr + size - 1) / size * size;
+        m.global_addr[g] = addr;
+        addr += size;
+    }
+    m.globals_end = (addr + 15) / 16 * 16;
+    m.data.assign(m.globals_end - kGlobalsStart, 0);
+    for (const LocalVar* g : program.globals) {
+        std::uint32_t at = m.global_addr[g] - kGlobalsStart;
+        auto v = static_cast<std::uint32_t>(g->const_init);
+        for (std::uint32_t i = 0; i < storage_size(g->type); ++i) m.data[at + i] = static_cast<std::uint8_t>(v >> (8 * i));
+    }
+    m.stack_limit = m.globals_end;
+    m.stack_top = m.globals_end + kStackSize;
+    m.heap_base = m.stack_top;
+    m.pages = (m.heap_base + 65535) / 65536;
+    return m;
+}
+
+std::string wat_bytes(const Bytes& b) {
+    static const char* hex = "0123456789abcdef";
+    std::string s;
+    for (std::uint8_t c : b) {
+        s += '\\';
+        s += hex[c >> 4];
+        s += hex[c & 15];
+    }
     return s;
 }
 
@@ -407,24 +964,41 @@ public:
     const char* name() const override { return "wasm32"; }
 
     CodegenOutput generate(const Program& program) override {
-        // 1. Розкласти функції: імпорти (без тіла, але викликані) і визначені.
-        std::vector<const FuncDecl*> imports, defined;
+        // 1. Що досяжне з main (а з new — ще й статистика купи для сторінки).
+        CallCollector cc;
+        cc.add(program.main);
+        bool heap_roots_added = false;
+        while (!cc.stack.empty()) {
+            const FuncDecl* f = cc.stack.back();
+            cc.stack.pop_back();
+            if (f->body) cc.stmt(f->body);
+            if (!heap_roots_added && f->name == "__kcc_new") {
+                heap_roots_added = true;
+                for (const FuncDecl* h : program.heap_exports) cc.add(h);
+            }
+        }
+
+        // 2. Імпорти (без тіла) і визначені функції, у порядку оголошення.
+        std::vector<const FuncDecl*> imports{program.runtime_error}, defined, exported;
         for (const FuncDecl* f : program.funcs) {
-            if (f->body)
-                defined.push_back(f);
-            else if (f->used)
-                imports.push_back(f);
+            if (!cc.seen.count(f) || f == program.runtime_error) continue;
+            if (f->body) defined.push_back(f);
+            else imports.push_back(f);
         }
         std::unordered_map<const FuncDecl*, std::uint32_t> index;
         std::uint32_t next = 0;
         for (auto* f : imports) index[f] = next++;
         for (auto* f : defined) index[f] = next++;
+        if (heap_roots_added)
+            for (const FuncDecl* h : program.heap_exports) exported.push_back(h);
 
-        // 2. Таблиця типів функцій без повторів.
+        MemoryLayout layout = lay_out_memory(program);
+
+        // 3. Таблиця типів функцій без повторів.
         std::map<std::pair<std::size_t, bool>, std::uint32_t> type_index;
         std::vector<std::pair<std::size_t, bool>> types;
         auto type_of = [&](const FuncDecl* f) {
-            auto key = std::make_pair(f->params.size(), f->ret != &kVoid);
+            auto key = std::make_pair(f->param_types.size(), !is_void(f->ret));
             auto it = type_index.find(key);
             if (it != type_index.end()) return it->second;
             auto idx = static_cast<std::uint32_t>(types.size());
@@ -453,17 +1027,15 @@ public:
         put_section(m, 1, sec);
 
         // import
-        if (!imports.empty()) {
-            sec.clear();
-            put_u32(sec, static_cast<std::uint32_t>(imports.size()));
-            for (auto* f : imports) {
-                put_name(sec, "env");
-                put_name(sec, f->name);
-                sec.push_back(0x00);  // функція
-                put_u32(sec, type_of(f));
-            }
-            put_section(m, 2, sec);
+        sec.clear();
+        put_u32(sec, static_cast<std::uint32_t>(imports.size()));
+        for (auto* f : imports) {
+            put_name(sec, "env");
+            put_name(sec, f->name);
+            sec.push_back(0x00);  // функція
+            put_u32(sec, type_of(f));
         }
+        put_section(m, 2, sec);
 
         // function
         sec.clear();
@@ -471,25 +1043,39 @@ public:
         for (auto* f : defined) put_u32(sec, type_of(f));
         put_section(m, 3, sec);
 
-        // memory: одна сторінка (64 КіБ), без верхньої межі
+        // memory: стільки сторінок, щоб влізли глобальні й стек; купа доросте сама
         sec.clear();
         put_u32(sec, 1);
         sec.push_back(0x00);
-        put_u32(sec, 1);
+        put_u32(sec, layout.pages);
         put_section(m, 5, sec);
 
-        // export: main і memory
-        const FuncDecl* main_fn = nullptr;
-        for (auto* f : defined)
-            if (f->name == "main") main_fn = f;
+        // global: $sp і $fuel
         sec.clear();
         put_u32(sec, 2);
+        for (std::int32_t init : {static_cast<std::int32_t>(layout.stack_top), kFuel}) {
+            sec.push_back(kI32);
+            sec.push_back(0x01);  // змінна
+            sec.push_back(OP_I32_CONST);
+            put_s32(sec, init);
+            sec.push_back(OP_END);
+        }
+        put_section(m, 6, sec);
+
+        // export: main, memory і статистика купи
+        sec.clear();
+        put_u32(sec, static_cast<std::uint32_t>(2 + exported.size()));
         put_name(sec, "main");
         sec.push_back(0x00);
-        put_u32(sec, index.at(main_fn));
+        put_u32(sec, index.at(program.main));
         put_name(sec, "memory");
         sec.push_back(0x02);
         put_u32(sec, 0);
+        for (auto* f : exported) {
+            put_name(sec, f->name);
+            sec.push_back(0x00);
+            put_u32(sec, index.at(f));
+        }
         put_section(m, 7, sec);
 
         // code
@@ -499,18 +1085,19 @@ public:
             for (auto* f : imports)
                 wat += "  (import \"env\" \"" + std::string(f->name) + "\" (func $" + std::string(f->name) +
                        signature_text(*f, false) + "))\n";
-            wat += "  (memory (export \"memory\") 1)\n";
+            wat += "  (memory (export \"memory\") " + std::to_string(layout.pages) + ")\n";
+            wat += "  (global $sp (mut i32) (i32.const " + std::to_string(layout.stack_top) + "))  ;; вершина тіньового стека\n";
+            wat += "  (global $fuel (mut i32) (i32.const " + std::to_string(kFuel) + "))  ;; паливо для циклів\n";
         }
         sec.clear();
         put_u32(sec, static_cast<std::uint32_t>(defined.size()));
         for (auto* f : defined) {
-            FuncEmitter fe(index, with_text_);
+            FuncEmitter fe(index, layout, program.runtime_error, with_text_);
             fe.emit_function(*f);
             Bytes body;
-            std::uint32_t extra = f->num_locals - static_cast<std::uint32_t>(f->params.size());
-            if (extra) {
+            if (fe.extra_locals) {
                 put_u32(body, 1);
-                put_u32(body, extra);
+                put_u32(body, fe.extra_locals);
                 body.push_back(kI32);
             } else {
                 put_u32(body, 0);
@@ -522,11 +1109,13 @@ public:
 
             if (with_text_) {
                 wat += "  (func $" + std::string(f->name);
-                if (f == main_fn) wat += " (export \"main\")";
+                if (f == program.main) wat += " (export \"main\")";
+                if (std::find(exported.begin(), exported.end(), f) != exported.end())
+                    wat += " (export \"" + std::string(f->name) + "\")";
                 wat += signature_text(*f, true) + "\n";
-                if (extra) {
+                if (fe.extra_locals) {
                     wat += "    (local";
-                    for (std::uint32_t i = 0; i < extra; ++i) wat += " i32";
+                    for (std::uint32_t i = 0; i < fe.extra_locals; ++i) wat += " i32";
                     wat += ")\n";
                 }
                 wat += fe.text;
@@ -534,6 +1123,22 @@ public:
             }
         }
         put_section(m, 10, sec);
+
+        // data: початкові значення глобальних змінних
+        bool any_data = std::any_of(layout.data.begin(), layout.data.end(), [](std::uint8_t b) { return b != 0; });
+        if (any_data) {
+            sec.clear();
+            put_u32(sec, 1);
+            sec.push_back(0x00);  // активний сегмент пам'яті 0
+            sec.push_back(OP_I32_CONST);
+            put_s32(sec, static_cast<std::int32_t>(kGlobalsStart));
+            sec.push_back(OP_END);
+            put_u32(sec, static_cast<std::uint32_t>(layout.data.size()));
+            sec.insert(sec.end(), layout.data.begin(), layout.data.end());
+            put_section(m, 11, sec);
+            if (with_text_)
+                wat += "  (data (i32.const " + std::to_string(kGlobalsStart) + ") \"" + wat_bytes(layout.data) + "\")\n";
+        }
         if (with_text_) wat += ")\n";
 
         // custom "name": імена функцій для налагоджувача й стека помилок

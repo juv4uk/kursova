@@ -41,14 +41,25 @@ int main() {
     CHECK(has(r.wat, "i32.mul"));
     CHECK(has(r.wat, "(export \"main\")"));
 
-    // Таблиця символів: у кінці живі лише глобальні sq і main (локальні
-    // знищено на виході з блоків), а комірки сусідніх блоків
-    // перевикористовуються (пік < створених).
-    CHECK(r.symbols.live == 2);
-    CHECK(r.symbols.created == 7);  // sq, main, x, s, i, t, s
+    // Таблиця символів: рахуємо відносно найменшої програми, бо вбудований
+    // рантайм теж оголошує символи. Нові глобальні — лише sq; локальні знищено
+    // на виході з блоків, а комірки сусідніх блоків перевикористовуються.
+    CompileResult base = compile("int main() { return 0; }", false);
+    CHECK(r.symbols.live == base.symbols.live + 1);           // + sq
+    CHECK(r.symbols.created == base.symbols.created + 6);     // sq, x, s, i, t, s
     CHECK(r.symbols.peak < r.symbols.created);
     CHECK(r.arena.bytes_used > 0);
     CHECK(r.arena.destructors == 0);  // вузли дерева тривіальні: звільнення — один захід
+
+    // Вказівники й посилання: змінна, адресу якої беруть, живе в кадрі.
+    CompileResult p = compile("int main() { int a = 1; int* p = &a; int& r = a; r += *p; return a; }", true);
+    CHECK(has(p.wat, "global.get $sp"));
+    CHECK(has(p.wat, "i32.store"));
+    // Без new у модулі немає алокатора.
+    CHECK(!has(p.wat, "__kcc_new"));
+    CompileResult h = compile("int main() { int* p = new int(3); int v = *p; delete p; return v; }", true);
+    CHECK(has(h.wat, "call $__kcc_new"));
+    CHECK(has(h.wat, "(export \"__kcc_heap_live_blocks\")"));
 
     CHECK(has(error_of("int main() { return y; }"), "'y' не оголошено"));
     CHECK(has(error_of("int main() { int a; int a; return 0; }"), "вже оголошено"));

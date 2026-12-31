@@ -1,5 +1,21 @@
 // Запуск модуля, згенерованого kcc, під node. Імпорти — ті самі, що на сторінці.
+// Вивід програми — у stdout, код виходу — те, що повернула main (як у рідної
+// програми). Помилка часу виконання: повідомлення в stderr, код 134.
+// Звіт про купу (витоки) — у stderr, щоб stdout збігався з еталоном.
 import { readFileSync } from "node:fs";
+
+const RUNTIME_ERRORS = {
+  1: "цикл крутиться надто довго (скінчилось паливо)",
+  2: "переповнення стека (надто глибока рекурсія)",
+  3: "розіменування nullptr",
+  4: "подвійне звільнення: delete вже звільненого блоку",
+  5: "delete адреси, яку не повертав new",
+  6: "delete і delete[] не в парі з new і new[]",
+  7: "від'ємний розмір масиву в new[]",
+  8: "скінчилася пам'ять",
+};
+
+class RuntimeError extends Error {}
 
 const bytes = readFileSync(process.argv[2]);
 const mod = await WebAssembly.compile(bytes);
@@ -10,6 +26,7 @@ const known = {
   putchar: (c) => { out.push(c & 255); return c; },
   print_i32: (v) => put(String(v)),
   print_bool: (v) => put(v ? "true" : "false"),
+  kcc_runtime_error: (code) => { throw new RuntimeError(RUNTIME_ERRORS[code] || "помилка " + code); },
 };
 const env = {};
 for (const imp of WebAssembly.Module.imports(mod)) {
@@ -25,8 +42,13 @@ try {
   ret = inst.exports.main();
 } catch (e) {
   process.stdout.write(Buffer.from(out));
-  console.error("пастка:", e.message);
+  console.error((e instanceof RuntimeError ? "помилка виконання: " : "пастка: ") + e.message);
   process.exit(134);
 }
 process.stdout.write(Buffer.from(out));
+const x = inst.exports;
+if (x.__kcc_heap_live_blocks) {
+  const blocks = x.__kcc_heap_live_blocks(), bytesLeft = x.__kcc_heap_live_bytes();
+  console.error(`купа: виділень ${x.__kcc_heap_total_allocs()}, не звільнено ${blocks} блоків (${bytesLeft} Б)`);
+}
 process.exitCode = ((ret % 256) + 256) % 256;

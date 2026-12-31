@@ -43,14 +43,21 @@ set(KCC_CORE_SOURCES
   src/lexer.cpp
   src/symtab.cpp
   src/parser.cpp
+  src/prelude.cpp
+  src/types.cpp
   src/wasm_backend.cpp
   src/compiler.cpp
 )
 file(GLOB KCC_EXAMPLES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/examples/*.cpp)
+# pointers.cpp — перший у списку пісочниці, бо це тема курсової
+list(REMOVE_ITEM KCC_EXAMPLES ${CMAKE_SOURCE_DIR}/examples/pointers.cpp)
+list(PREPEND KCC_EXAMPLES ${CMAKE_SOURCE_DIR}/examples/pointers.cpp)
+# типові помилки: для сторінок і пісочниці, але не для звірки з еталоном
+file(GLOB KCC_MISTAKES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/examples/mistakes/*.cpp)
 
 # ---- сторінки з окремими програмами: build/pages/<приклад>.html ----
 set(KCC_PAGES)
-foreach(ex ${KCC_EXAMPLES})
+foreach(ex ${KCC_EXAMPLES} ${KCC_MISTAKES})
   get_filename_component(name ${ex} NAME_WE)
   set(page ${CMAKE_BINARY_DIR}/pages/${name}.html)
   add_custom_command(OUTPUT ${page}
@@ -92,8 +99,8 @@ if(KCC_PLAYGROUND)
       COMMENT "Збираю сам kcc у WebAssembly")
     set(KCC_PLAYGROUND_HTML ${CMAKE_BINARY_DIR}/kcc-playground.html)
     add_custom_command(OUTPUT ${KCC_PLAYGROUND_HTML}
-      COMMAND kcc --playground ${KCC_PLAYGROUND_HTML} --compiler-wasm ${KCC_COMPILER_WASM} ${KCC_EXAMPLES}
-      DEPENDS kcc ${KCC_COMPILER_WASM} ${KCC_EXAMPLES}
+      COMMAND kcc --playground ${KCC_PLAYGROUND_HTML} --compiler-wasm ${KCC_COMPILER_WASM} ${KCC_EXAMPLES} ${KCC_MISTAKES}
+      DEPENDS kcc ${KCC_COMPILER_WASM} ${KCC_EXAMPLES} ${KCC_MISTAKES}
       COMMENT "Сторінка-пісочниця kcc-playground.html")
     add_custom_target(playground ALL DEPENDS ${KCC_PLAYGROUND_HTML})
   else()
@@ -143,6 +150,17 @@ if(NODE_EXECUTABLE)
               -DWORK=${CMAKE_BINARY_DIR}/test-work/program_${name}
               -P ${CMAKE_SOURCE_DIR}/tests/support/run_program.cmake)
   endforeach()
+  # помилки часу виконання: tests/runtime/*.cpp з рядком "// expect-stderr: ..."
+  file(GLOB KCC_RUNTIME_TESTS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/tests/runtime/*.cpp)
+  foreach(src ${KCC_RUNTIME_TESTS})
+    get_filename_component(name ${src} NAME_WE)
+    add_test(NAME runtime_${name}
+      COMMAND ${CMAKE_COMMAND} -DKCC=$<TARGET_FILE:kcc> -DNODE=${NODE_EXECUTABLE} -DSRC=${src}
+              -DRUNNER=${CMAKE_SOURCE_DIR}/tests/support/run_wasm.mjs
+              -DWORK=${CMAKE_BINARY_DIR}/test-work/runtime_${name}
+              -P ${CMAKE_SOURCE_DIR}/tests/support/run_runtime.cmake)
+  endforeach()
+
   # JS самих сторінок під node з підробкою DOM
   set(KCC_CHECK_PAGE ${CMAKE_SOURCE_DIR}/tests/support/check_page.mjs)
   if(EXISTS ${CMAKE_SOURCE_DIR}/examples/primes.cpp)
@@ -153,6 +171,19 @@ if(NODE_EXECUTABLE)
     add_test(NAME page_playground_run
       COMMAND ${NODE_EXECUTABLE} ${KCC_CHECK_PAGE} ${KCC_PLAYGROUND_HTML} "66\nmain повернула 7"
               "extern \"C\" void print_i32(int v);\nint main() { int s = 0; for (int i = 0; i < 4; ++i) s += i; print_i32(s * 11); return s + 1; }")
+    add_test(NAME page_playground_heap
+      COMMAND ${NODE_EXECUTABLE} ${KCC_CHECK_PAGE} ${KCC_PLAYGROUND_HTML} "не звільнено 1 блоків (16 Б) — витік пам'яті"
+              "int main() { int* p = new int[3]; p[0] = 1; int* q = new int(2); delete q; return p[0]; }")
+    add_test(NAME page_playground_double_delete
+      COMMAND ${NODE_EXECUTABLE} ${KCC_CHECK_PAGE} ${KCC_PLAYGROUND_HTML} "Помилка виконання: подвійне звільнення"
+              "int main() { int* p = new int(1); delete p; delete p; return 0; }")
+    add_test(NAME page_playground_worker
+      COMMAND ${NODE_EXECUTABLE} ${KCC_CHECK_PAGE} ${KCC_PLAYGROUND_HTML} "66\nmain повернула 7"
+              "extern \"C\" void print_i32(int v);\nint main() { int s = 0; for (int i = 0; i < 4; ++i) s += i; print_i32(s * 11); return s + 1; }"
+              --worker)
+    add_test(NAME page_playground_worker_timeout
+      COMMAND ${NODE_EXECUTABLE} ${KCC_CHECK_PAGE} ${KCC_PLAYGROUND_HTML} "Зупинено: програма працювала довше 0.3 с"
+              "int main() { int i = 0; while (true) { i++; } return i; }" --worker 300)
     add_test(NAME page_playground_error
       COMMAND ${NODE_EXECUTABLE} ${KCC_CHECK_PAGE} ${KCC_PLAYGROUND_HTML} "Рядок 1, колонка 21: 'y' не оголошено"
               "int main() { return y; }")
@@ -160,7 +191,7 @@ if(NODE_EXECUTABLE)
     add_test(NAME playground_compiler
       COMMAND ${NODE_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/support/check_playground.mjs
               ${KCC_COMPILER_WASM} $<TARGET_FILE:kcc> ${CMAKE_BINARY_DIR}/test-work/playground
-              ${KCC_EXAMPLES} ${KCC_PROGRAM_TESTS} ${KCC_ERROR_TESTS})
+              ${KCC_EXAMPLES} ${KCC_MISTAKES} ${KCC_PROGRAM_TESTS} ${KCC_ERROR_TESTS} ${KCC_RUNTIME_TESTS})
   endif()
 else()
   message(STATUS "kcc: node не знайдено — тести програм пропущено")

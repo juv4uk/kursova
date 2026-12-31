@@ -57,7 +57,7 @@ int main() {
     CHECK(lex_fails("/* без кінця", "незакритий коментар"));
     CHECK(lex_fails("99999999999", "не влазить"));
     CHECK(lex_fails("#include <cstdio>", "препроцесор"));
-    CHECK(lex_fails("a & b", "наступних кроках"));
+    CHECK(lex_fails("a | b", "побітові"));
 
     return check_report("test_lexer");
 }

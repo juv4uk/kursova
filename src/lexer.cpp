@@ -24,6 +24,15 @@ const char* tok_name(Tok t) {
         case Tok::KwBreak: return "'break'";
         case Tok::KwContinue: return "'continue'";
         case Tok::KwExtern: return "'extern'";
+        case Tok::KwConst: return "'const'";
+        case Tok::KwNullptr: return "'nullptr'";
+        case Tok::KwNew: return "'new'";
+        case Tok::KwDelete: return "'delete'";
+        case Tok::KwSizeof: return "'sizeof'";
+        case Tok::KwReinterpretCast: return "'reinterpret_cast'";
+        case Tok::LBracket: return "'['";
+        case Tok::RBracket: return "']'";
+        case Tok::Amp: return "'&'";
         case Tok::LParen: return "'('";
         case Tok::RParen: return "')'";
         case Tok::LBrace: return "'{'";
@@ -144,7 +153,9 @@ Token Lexer::next() {
             {"true", Tok::KwTrue},     {"false", Tok::KwFalse},   {"if", Tok::KwIf},
             {"else", Tok::KwElse},     {"while", Tok::KwWhile},   {"for", Tok::KwFor},
             {"return", Tok::KwReturn}, {"break", Tok::KwBreak},   {"continue", Tok::KwContinue},
-            {"extern", Tok::KwExtern},
+            {"extern", Tok::KwExtern},   {"const", Tok::KwConst},   {"nullptr", Tok::KwNullptr},
+            {"new", Tok::KwNew},         {"delete", Tok::KwDelete}, {"sizeof", Tok::KwSizeof},
+            {"reinterpret_cast", Tok::KwReinterpretCast},
         };
         auto it = keywords.find(word);
         if (it != keywords.end()) {
@@ -219,6 +230,8 @@ Token Lexer::next() {
         case ')': t.kind = Tok::RParen; break;
         case '{': t.kind = Tok::LBrace; break;
         case '}': t.kind = Tok::RBrace; break;
+        case '[': t.kind = Tok::LBracket; break;
+        case ']': t.kind = Tok::RBracket; break;
         case ';': t.kind = Tok::Semi; break;
         case ',': t.kind = Tok::Comma; break;
         case '?': t.kind = Tok::Question; break;
@@ -232,10 +245,7 @@ Token Lexer::next() {
         case '!': t.kind = match('=') ? Tok::Ne : Tok::Not; break;
         case '<': t.kind = match('=') ? Tok::Le : Tok::Lt; break;
         case '>': t.kind = match('=') ? Tok::Ge : Tok::Gt; break;
-        case '&':
-            if (!match('&')) error("'&' (посилання, адреса) буде в наступних кроках");
-            t.kind = Tok::AndAnd;
-            break;
+        case '&': t.kind = match('&') ? Tok::AndAnd : Tok::Amp; break;
         case '|':
             if (!match('|')) error("побітові оператори не підтримуються");
             t.kind = Tok::OrOr;

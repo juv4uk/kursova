@@ -96,6 +96,7 @@ const char* kPageHead = R"HTML(<!DOCTYPE html>
     <h2>Вивід</h2>
     <pre id="output"></pre>
     <div id="status"></div>
+    <div class="stats" id="heap"></div>
     <div class="stats" id="stats"></div>
   </div>
   <div class="card"><details><summary>WebAssembly (текст, WAT)</summary><pre id="wat"></pre></details></div>
@@ -115,14 +116,38 @@ function fromBase64(s) {
   return u;
 }
 
-// Функції, які програма може оголосити як extern "C" і викликати.
-function makeEnv(mod, out) {
+const RUNTIME_ERRORS = {
+  1: "цикл крутиться надто довго (скінчилось паливо)",
+  2: "переповнення стека (надто глибока рекурсія)",
+  3: "розіменування nullptr",
+  4: "подвійне звільнення: delete вже звільненого блоку",
+  5: "delete адреси, яку не повертав new",
+  6: "delete і delete[] не в парі з new і new[]",
+  7: "від'ємний розмір масиву в new[]",
+  8: "скінчилася пам'ять",
+};
+const TIME_LIMIT_MS = 5000;
+const OUTPUT_LIMIT = 1 << 20;
+
+// Виконати модуль. Працює і в головному потоці, і у Worker-і, тому все
+// потрібне отримує аргументами. Функції, які програма може оголосити як
+// extern "C" і викликати: putchar, print_i32, print_bool.
+async function executeWasm(bytes, RUNTIME_ERRORS, OUTPUT_LIMIT, onOutput) {
+  const mod = await WebAssembly.compile(bytes);
+  let buf = [], total = 0;
+  const flush = () => { if (buf.length) { onOutput(new Uint8Array(buf)); buf = []; } };
+  const push = (b) => {
+    if (++total > OUTPUT_LIMIT) throw new Error("забагато виводу (понад 1 МБ)");
+    buf.push(b);
+    if (buf.length >= 4096) flush();
+  };
   const enc = new TextEncoder();
-  const put = (s) => { for (const b of enc.encode(s)) out.push(b); };
+  const put = (s) => { for (const b of enc.encode(s)) push(b); };
   const known = {
-    putchar: (c) => { out.push(c & 255); return c; },
+    putchar: (c) => { push(c & 255); return c; },
     print_i32: (v) => put(String(v)),
     print_bool: (v) => put(v ? "true" : "false"),
+    kcc_runtime_error: (code) => { throw new Error(RUNTIME_ERRORS[code] || "помилка " + code); },
   };
   const env = {};
   for (const imp of WebAssembly.Module.imports(mod)) {
@@ -130,16 +155,71 @@ function makeEnv(mod, out) {
       throw new Error("незнайомий імпорт " + imp.module + "." + imp.name);
     env[imp.name] = known[imp.name] || (() => { throw new Error("функції " + imp.name + " немає на сторінці"); });
   }
-  return { env };
+  const inst = await WebAssembly.instantiate(mod, { env });
+  let ret = null, trap = null, heap = null;
+  try { ret = inst.exports.main(); } catch (e) { trap = String((e && e.message) || e); }
+  flush();
+  const x = inst.exports;
+  if (x.__kcc_heap_live_blocks)
+    heap = { allocs: x.__kcc_heap_total_allocs(), blocks: x.__kcc_heap_live_blocks(), bytes: x.__kcc_heap_live_bytes() };
+  return { ret, trap, heap };
+}
+
+// Програма йде в окремому потоці: якщо вона зависне, сторінка живе, а потік
+// зупиняється через TIME_LIMIT_MS. Немає Worker-а — запускаємо тут, тоді від
+// вічного циклу береже «паливо» в самому модулі.
+function runInWorker(bytes) {
+  return new Promise((resolve, reject) => {
+    const src = "postMessage({ready:true});" +
+      "const RUNTIME_ERRORS=" + JSON.stringify(RUNTIME_ERRORS) + ";const OUTPUT_LIMIT=" + OUTPUT_LIMIT + ";" +
+      executeWasm.toString() +
+      ";onmessage=async(e)=>{try{const r=await executeWasm(e.data,RUNTIME_ERRORS,OUTPUT_LIMIT,(c)=>postMessage({out:c}));" +
+      "postMessage({done:r});}catch(err){postMessage({fail:String((err&&err.message)||err)});}};";
+    let worker;
+    try {
+      worker = new Worker(URL.createObjectURL(new Blob([src], { type: "text/javascript" })));
+    } catch (e) { reject(e); return; }
+    const chunks = [];
+    let timer = null;
+    const finish = (r) => { clearTimeout(timer); worker.terminate(); r.chunks = chunks; resolve(r); };
+    const startTimer = setTimeout(() => { worker.terminate(); reject(new Error("Worker не стартував")); }, 2000);
+    worker.onmessage = (e) => {
+      const m = e.data;
+      if (m.ready) {
+        clearTimeout(startTimer);
+        timer = setTimeout(() => finish({ ret: null, trap: null, timeout: true }), TIME_LIMIT_MS);
+        worker.postMessage(bytes);
+      } else if (m.out) {
+        chunks.push(m.out);
+      } else if (m.fail) {
+        finish({ ret: null, trap: m.fail });
+      } else if (m.done) {
+        finish(m.done);
+      }
+    };
+    worker.onerror = (e) => {
+      clearTimeout(startTimer);
+      if (timer === null) { worker.terminate(); reject(new Error("Worker недоступний")); }
+      else finish({ ret: null, trap: e.message || "помилка у Worker" });
+    };
+  });
 }
 
 async function runProgram(bytes) {
-  const mod = await WebAssembly.compile(bytes);
-  const out = [];
-  const inst = await WebAssembly.instantiate(mod, makeEnv(mod, out));
-  let ret = null, trap = null;
-  try { ret = inst.exports.main(); } catch (e) { trap = e; }
-  return { text: new TextDecoder().decode(new Uint8Array(out)), ret, trap };
+  let r;
+  try {
+    r = await runInWorker(bytes);
+  } catch (e) {
+    const chunks = [];
+    r = await executeWasm(bytes, RUNTIME_ERRORS, OUTPUT_LIMIT, (c) => chunks.push(c));
+    r.chunks = chunks;
+  }
+  const size = r.chunks.reduce((n, c) => n + c.length, 0);
+  const all = new Uint8Array(size);
+  let at = 0;
+  for (const c of r.chunks) { all.set(c, at); at += c.length; }
+  r.text = new TextDecoder().decode(all);
+  return r;
 }
 
 // ---- компілятор усередині сторінки (якщо вшито) ----
@@ -187,12 +267,23 @@ function showStats(s, wasmLen) {
 
 function showRun(r) {
   $("output").textContent = r.text;
-  if (r.trap) {
+  if (r.timeout) {
     $("status").className = "err";
-    $("status").textContent = "Пастка під час виконання: " + r.trap.message;
+    $("status").textContent = "Зупинено: програма працювала довше " + TIME_LIMIT_MS / 1000 + " с (схоже на нескінченний цикл)";
+  } else if (r.trap) {
+    $("status").className = "err";
+    $("status").textContent = "Помилка виконання: " + r.trap;
   } else {
     $("status").className = "ret";
     $("status").textContent = "main повернула " + r.ret + " (код виходу " + (((r.ret % 256) + 256) % 256) + ")";
+  }
+  if (r.heap) {
+    const h = r.heap;
+    $("heap").className = h.blocks ? "err" : "stats";
+    $("heap").textContent = "Купа: виділень " + h.allocs + ", не звільнено " + h.blocks + " блоків (" + h.bytes + " Б)" +
+      (h.blocks ? " — витік пам'яті" : "");
+  } else {
+    $("heap").textContent = "";
   }
 }
 

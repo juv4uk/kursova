@@ -21,14 +21,15 @@ enum class Tok {
     // ключові слова
     KwInt, KwBool, KwVoid, KwTrue, KwFalse, KwIf, KwElse, KwWhile, KwFor,
     KwReturn, KwBreak, KwContinue, KwExtern,
+    KwConst, KwNullptr, KwNew, KwDelete, KwSizeof, KwReinterpretCast,
     // розділювачі
-    LParen, RParen, LBrace, RBrace, Semi, Comma, Question, Colon,
+    LParen, RParen, LBrace, RBrace, LBracket, RBracket, Semi, Comma, Question, Colon,
     // оператори
     Plus, Minus, Star, Slash, Percent,
     PlusPlus, MinusMinus,
     Assign, PlusAssign, MinusAssign, StarAssign, SlashAssign, PercentAssign,
     Eq, Ne, Lt, Le, Gt, Ge,
-    AndAnd, OrOr, Not,
+    AndAnd, OrOr, Not, Amp,
 };
 
 const char* tok_name(Tok t);

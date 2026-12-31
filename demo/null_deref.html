@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>kcc — компілятор підмножини C++ у WebAssembly</title>
+<style>
+  :root { color-scheme: light dark; --bg:#f6f5f1; --fg:#1d1d1b; --muted:#6b6a65; --card:#fff; --line:#d8d6cf; --acc:#2f5d8a; --err:#b3261e; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#151514; --fg:#ecebe6; --muted:#9a998f; --card:#1f1f1d; --line:#3a3936; --acc:#7fb0e0; --err:#f2b8b5; } }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:16px/1.45 system-ui, sans-serif; }
+  main { max-width: 820px; margin: 0 auto; padding: 14px; }
+  h1 { font-size: 1.15rem; margin: 4px 0 2px; }
+  .sub { color: var(--muted); font-size: .9rem; margin-bottom: 12px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 10px; margin: 10px 0; }
+  .card h2 { font-size: .8rem; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin: 0 0 6px; }
+  textarea, pre { width: 100%; font: 14px/1.4 ui-monospace, Menlo, Consolas, monospace; color: var(--fg); background: transparent; margin: 0; white-space: pre; overflow-x: auto; }
+  textarea { min-height: 260px; border: none; resize: vertical; tab-size: 4; outline: none; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  button, select { font: inherit; padding: 10px 14px; border-radius: 8px; border: 1px solid var(--line); background: var(--card); color: var(--fg); }
+  button.primary { background: var(--acc); border-color: var(--acc); color: var(--bg); font-weight: 600; flex: 1; }
+  .err { color: var(--err); }
+  .ret { font-weight: 600; }
+  details summary { cursor: pointer; color: var(--muted); }
+  .stats { color: var(--muted); font-size: .85rem; }
+</style>
+</head>
+<body>
+<main>
+  <h1>kcc — підмножина C++ → WebAssembly</h1>
+  <div class="sub">Курсова з ООП, тема 29: дерево розбору в Arena, символи в Pool&lt;T&gt;.</div>
+  <div class="card">
+    <h2 id="src-title">Програма</h2>
+    <div class="row" id="examples-row" hidden><select id="examples"></select></div>
+    <textarea id="source" spellcheck="false" autocapitalize="off" autocomplete="off" hidden></textarea>
+    <pre id="source-view" hidden></pre>
+  </div>
+  <div class="row"><button class="primary" id="go">Запустити</button></div>
+  <div class="card">
+    <h2>Вивід</h2>
+    <pre id="output"></pre>
+    <div id="status"></div>
+    <div class="stats" id="heap"></div>
+    <div class="stats" id="stats"></div>
+  </div>
+  <div class="card"><details><summary>WebAssembly (текст, WAT)</summary><pre id="wat"></pre></details></div>
+</main>
+<script type="application/json" id="kcc-data">{"name":"null_deref","source":"// Типова помилка: розіменування nullptr.\nextern \"C\" void print_i32(int v);\n\nint* find(int* a, int n, int value) {\n    for (int i = 0; i \u003c n; ++i)\n        if (a[i] == value) return a + i;\n    return nullptr;\n}\n\nint main() {\n    int* a = new int[3]();\n    int* hit = find(a, 3, 7);  // сімки немає — отримаємо nullptr\n    print_i32(*hit);           // а тут його розіменовуємо\n    delete[] a;\n    return 0;\n}\n","program":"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","wat":";; згенеровано kcc — компілятором підмножини C++ (курсова, тема 29)\n(module\n  (import \"env\" \"kcc_runtime_error\" (func $kcc_runtime_error (param i32)))\n  (import \"env\" \"print_i32\" (func $print_i32 (param i32)))\n  (memory (export \"memory\") 2)\n  (global $sp (mut i32) (i32.const 65584))  ;; вершина тіньового стека\n  (global $fuel (mut i32) (i32.const 1000000000))  ;; паливо для циклів\n  (func $__kcc_new (param $bytes i32) (param $kind i32) (result i32)\n    (local i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32)\n    local.get 0\n    i32.const 0\n    i32.lt_s\n    if\n      i32.const 7\n      call $kcc_runtime_error\n    end\n    local.get 0\n    i32.const 8\n    i32.add\n    i32.const 7\n    i32.add\n    i32.const 8\n    i32.div_s\n    i32.const 8\n    i32.mul\n    local.set 2\n    local.get 2\n    i32.const 16\n    i32.lt_s\n    if\n      i32.const 16\n      local.tee 2\n      drop\n    end\n    i32.const 0\n    local.set 3\n    i32.const 28\n    i32.load\n    local.set 4\n    block\n      loop\n        local.get 4\n        i32.const 0\n        i32.ne\n        i32.eqz\n        br_if 1\n        block\n          local.get 4\n          i32.const 2\n          i32.const 4\n          i32.mul\n          i32.sub\n          local.set 5\n          local.get 5\n          i32.const 0\n          i32.const 4\n          i32.mul\n          i32.add\n          local.tee 12\n          i32.eqz\n          if\n            i32.const 3\n            call $kcc_runtime_error\n          end\n          local.get 12\n          i32.load\n          local.get 2\n          i32.ge_s\n          if\n            local.get 4\n            i32.const 0\n            i32.const 4\n            i32.mul\n            i32.add\n            local.tee 12\n            i32.eqz\n            if\n              i32.const 3\n              call $kcc_runtime_error\n            end\n            local.get 12\n            i32.load\n            local.set 6\n            local.get 3\n            i32.const 0\n            i32.eq\n            if\n              i32.const 28\n              local.get 6\n              local.tee 12\n              i32.store\n              local.get 12\n              drop\n            else\n              local.get 3\n              i32.const 0\n              i32.const 4\n              i32.mul\n              i32.add\n              local.tee 12\n              i32.eqz\n              if\n                i32.const 3\n                call $kcc_runtime_error\n              end\n              local.get 12\n              local.get 6\n              local.tee 12\n              i32.store\n              local.get 12\n              drop\n            end\n            local.get 5\n            i32.const 0\n            i32.const 4\n            i32.mul\n            i32.add\n            local.tee 12\n            i32.eqz\n            if\n              i32.const 3\n              call $kcc_runtime_error\n            end\n            local.get 12\n            i32.load\n            local.get 2\n            i32.sub\n            i32.const 16\n            i32.ge_s\n            if\n              local.get 5\n              local.get 2\n              i32.const 4\n              i32.div_s\n              i32.const 4\n              i32.mul\n              i32.add\n              local.set 7\n              local.get 7\n              i32.const 0\n              i32.const 4\n              i32.mul\n              i32.add\n              local.tee 12\n              i32.eqz\n              if\n                i32.const 3\n                call $kcc_runtime_error\n              end\n              local.get 12\n              local.get 5\n              i32.const 0\n              i32.const 4\n              i32.mul\n              i32.add\n              local.tee 12\n              i32.eqz\n              if\n                i32.const 3\n                call $kcc_runtime_error\n              end\n              local.get 12\n              i32.load\n              local.get 2\n              i32.sub\n              local.tee 12\n              i32.store\n              local.get 12\n              drop\n              local.get 7\n              i32.const 1\n              i32.const 4\n              i32.mul\n              i32.add\n              local.tee 12\n              i32.eqz\n              if\n                i32.const 3\n                call $kcc_runtime_error\n              end\n              local.get 12\n              i32.const 20\n              i32.load\n              local.tee 12\n              i32.store\n              local.get 12\n              drop\n              local.get 7\n              i32.const 2\n              i32.const 4\n              i32.mul\n              i32.add\n              local.tee 12\n              i32.eqz\n              if\n                i32.const 3\n                call $kcc_runtime_error\n              end\n              local.get 12\n              i32.const 28\n              i32.load\n              local.tee 12\n              i32.store\n              local.get 12\n              drop\n              i32.const 28\n              local.get 7\n              i32.const 2\n              i32.const 4\n              i32.mul\n              i32.add\n              local.tee 12\n              i32.store\n              local.get 12\n              drop\n              local.get 5\n              i32.const 0\n              i32.const 4\n              i32.mul\n              i32.add\n              local.tee 12\n              i32.eqz\n              if\n                i32.const 3\n                call $kcc_runtime_error\n              end\n              local.get 12\n              local.get 2\n              local.tee 12\n              i32.store\n              local.get 12\n              drop\n            end\n            local.get 5\n            i32.const 1\n            i32.const 4\n            i32.mul\n            i32.add\n            local.tee 12\n            i32.eqz\n            if\n              i32.const 3\n              call $kcc_runtime_error\n            end\n            local.get 12\n            i32.const 16\n            i32.load\n            local.get 1\n            i32.add\n            local.tee 12\n            i32.store\n            local.get 12\n            drop\n            i32.const 32\n            local.tee 12\n            local.get 12\n            i32.load\n            local.tee 13\n            i32.const 1\n            i32.add\n            local.tee 14\n            i32.store\n            local.get 13\n            drop\n            i32.const 36\n            local.tee 12\n            local.get 12\n            i32.load\n            local.get 5\n            i32.const 0\n            i32.const 4\n            i32.mul\n            i32.add\n            local.tee 12\n            i32.eqz\n            if\n              i32.const 3\n              call $kcc_runtime_error\n            end\n            local.get 12\n            i32.load\n            i32.const 8\n            i32.sub\n            i32.add\n            local.tee 12\n            i32.store\n            local.get 12\n            drop\n            i32.const 40\n            local.tee 12\n            local.get 12\n            i32.load\n            local.tee 13\n            i32.const 1\n            i32.add\n            local.tee 14\n            i32.store\n            local.get 13\n            drop\n            local.get 4\n            return\n          end\n          local.get 4\n          local.tee 3\n          drop\n          local.get 4\n          i32.const 0\n          i32.const 4\n          i32.mul\n          i32.add\n          local.tee 12\n          i32.eqz\n          if\n            i32.const 3\n            call $kcc_runtime_error\n          end\n          local.get 12\n          i32.load\n          local.tee 4\n          drop\n        end\n        global.get $fuel\n        i32.const 1\n        i32.sub\n        global.set $fuel\n        global.get $fuel\n        i32.eqz\n        if\n          i32.const 1\n          call $kcc_runtime_error\n        end\n        br 0\n      end\n    end\n    i32.const 24\n    i32.load\n    i32.const 0\n    i32.eq\n    if\n      i32.const 24\n      i32.const 65584\n      local.tee 12\n      i32.store\n      local.get 12\n      drop\n    end\n    i32.const 24\n    i32.load\n    local.get 2\n    i32.add\n    local.set 8\n    memory.size\n    i32.const 65536\n    i32.mul\n    local.set 9\n    local.get 8\n    local.get 9\n    i32.gt_s\n    if\n      local.get 8\n      local.get 9\n      i32.sub\n      i32.const 65535\n      i32.add\n      i32.const 65536\n      i32.div_s\n      local.set 10\n      local.get 10\n      memory.grow\n      i32.const 0\n      i32.lt_s\n      if\n        i32.const 8\n        call $kcc_runtime_error\n      end\n    end\n    i32.const 24\n    i32.load\n    local.set 11\n    i32.const 24\n    local.get 8\n    local.tee 12\n    i32.store\n    local.get 12\n    drop\n    local.get 11\n    i32.const 0\n    i32.const 4\n    i32.mul\n    i32.add\n    local.tee 12\n    i32.eqz\n    if\n      i32.const 3\n      call $kcc_runtime_error\n    end\n    local.get 12\n    local.get 2\n    local.tee 12\n    i32.store\n    local.get 12\n    drop\n    local.get 11\n    i32.const 1\n    i32.const 4\n    i32.mul\n    i32.add\n    local.tee 12\n    i32.eqz\n    if\n      i32.const 3\n      call $kcc_runtime_error\n    end\n    local.get 12\n    i32.const 16\n    i32.load\n    local.get 1\n    i32.add\n    local.tee 12\n    i32.store\n    local.get 12\n    drop\n    i32.const 32\n    local.tee 12\n    local.get 12\n    i32.load\n    local.tee 13\n    i32.const 1\n    i32.add\n    local.tee 14\n    i32.store\n    local.get 13\n    drop\n    i32.const 36\n    local.tee 12\n    local.get 12\n    i32.load\n    local.get 2\n    i32.const 8\n    i32.sub\n    i32.add\n    local.tee 12\n    i32.store\n    local.get 12\n    drop\n    i32.const 40\n    local.tee 12\n    local.get 12\n    i32.load\n    local.tee 13\n    i32.const 1\n    i32.add\n    local.tee 14\n    i32.store\n    local.get 13\n    drop\n    local.get 11\n    i32.const 2\n    i32.const 4\n    i32.mul\n    i32.add\n    return\n    i32.const 0\n  )\n  (func $__kcc_delete (param $p i32) (param $kind i32)\n    (local i32 i32 i32 i32 i32)\n    local.get 0\n    i32.const 0\n    i32.eq\n    if\n      return\n    end\n    local.get 0\n    local.set 2\n    i32.const 24\n    i32.load\n    i32.const 0\n    i32.eq\n    if (result i32)\n      i32.const 1\n    else\n      local.get 2\n      i32.const 65584\n      i32.const 8\n      i32.add\n      i32.lt_s\n    end\n    if (result i32)\n      i32.const 1\n    else\n      local.get 2\n      i32.const 24\n      i32.load\n      i32.ge_s\n    end\n    if (result i32)\n      i32.const 1\n    else\n      local.get 2\n      i32.const 8\n      i32.rem_s\n      i32.const 0\n      i32.ne\n    end\n    if\n      i32.const 5\n      call $kcc_runtime_error\n    end\n    local.get 0\n    i32.const 2\n    i32.const 4\n    i32.mul\n    i32.sub\n    local.set 3\n    local.get 3\n    i32.const 1\n    i32.const 4\n    i32.mul\n    i32.add\n    local.tee 4\n    i32.eqz\n    if\n      i32.const 3\n      call $kcc_runtime_error\n    end\n    local.get 4\n    i32.load\n    i32.const 20\n    i32.load\n    i32.eq\n    if\n      i32.const 4\n      call $kcc_runtime_error\n    end\n    local.get 3\n    i32.const 1\n    i32.const 4\n    i32.mul\n    i32.add\n    local.tee 4\n    i32.eqz\n    if\n      i32.const 3\n      call $kcc_runtime_error\n    end\n    local.get 4\n    i32.load\n    i32.const 16\n    i32.load\n    i32.const 1\n    i32.add\n    i32.ne\n    if (result i32)\n      local.get 3\n      i32.const 1\n      i32.const 4\n      i32.mul\n      i32.add\n      local.tee 4\n      i32.eqz\n      if\n        i32.const 3\n        call $kcc_runtime_error\n      end\n      local.get 4\n      i32.load\n      i32.const 16\n      i32.load\n      i32.const 2\n      i32.add\n      i32.ne\n    else\n      i32.const 0\n    end\n    if\n      i32.const 5\n      call $kcc_runtime_error\n    end\n    local.get 3\n    i32.const 1\n    i32.const 4\n    i32.mul\n    i32.add\n    local.tee 4\n    i32.eqz\n    if\n      i32.const 3\n      call $kcc_runtime_error\n    end\n    local.get 4\n    i32.load\n    i32.const 16\n    i32.load\n    local.get 1\n    i32.add\n    i32.ne\n    if\n      i32.const 6\n      call $kcc_runtime_error\n    end\n    local.get 3\n    i32.const 1\n    i32.const 4\n    i32.mul\n    i32.add\n    local.tee 4\n    i32.eqz\n    if\n      i32.const 3\n      call $kcc_runtime_error\n    end\n    local.get 4\n    i32.const 20\n    i32.load\n    local.tee 4\n    i32.store\n    local.get 4\n    drop\n    i32.const 32\n    local.tee 4\n    local.get 4\n    i32.load\n    local.tee 5\n    i32.const 1\n    i32.sub\n    local.tee 6\n    i32.store\n    local.get 5\n    drop\n    i32.const 36\n    local.tee 4\n    local.get 4\n    i32.load\n    local.get 3\n    i32.const 0\n    i32.const 4\n    i32.mul\n    i32.add\n    local.tee 4\n    i32.eqz\n    if\n      i32.const 3\n      call $kcc_runtime_error\n    end\n    local.get 4\n    i32.load\n    i32.const 8\n    i32.sub\n    i32.sub\n    local.tee 4\n    i32.store\n    local.get 4\n    drop\n    local.get 0\n    i32.const 0\n    i32.const 4\n    i32.mul\n    i32.add\n    local.tee 4\n    i32.eqz\n    if\n      i32.const 3\n      call $kcc_runtime_error\n    end\n    local.get 4\n    i32.const 28\n    i32.load\n    local.tee 4\n    i32.store\n    local.get 4\n    drop\n    i32.const 28\n    local.get 0\n    local.tee 4\n    i32.store\n    local.get 4\n    drop\n  )\n  (func $__kcc_zero (param $p i32) (param $bytes i32)\n    (local i32 i32 i32)\n    local.get 0\n    local.set 2\n    i32.const 0\n    local.set 3\n    block\n      loop\n        local.get 3\n        local.get 1\n        i32.lt_s\n        i32.eqz\n        br_if 1\n        block\n          local.get 2\n          local.get 3\n          i32.add\n          local.tee 4\n          i32.eqz\n          if\n            i32.const 3\n            call $kcc_runtime_error\n          end\n          local.get 4\n          i32.const 0\n          local.tee 4\n          i32.store8\n          local.get 4\n          drop\n        end\n        local.get 3\n        i32.const 1\n        i32.add\n        local.tee 3\n        drop\n        global.get $fuel\n        i32.const 1\n        i32.sub\n        global.set $fuel\n        global.get $fuel\n        i32.eqz\n        if\n          i32.const 1\n          call $kcc_runtime_error\n        end\n        br 0\n      end\n    end\n  )\n  (func $__kcc_heap_live_blocks (export \"__kcc_heap_live_blocks\") (result i32)\n    i32.const 32\n    i32.load\n    return\n    i32.const 0\n  )\n  (func $__kcc_heap_live_bytes (export \"__kcc_heap_live_bytes\") (result i32)\n    i32.const 36\n    i32.load\n    return\n    i32.const 0\n  )\n  (func $__kcc_heap_total_allocs (export \"__kcc_heap_total_allocs\") (result i32)\n    i32.const 40\n    i32.load\n    return\n    i32.const 0\n  )\n  (func $find (param $a i32) (param $n i32) (param $value i32) (result i32)\n    (local i32 i32)\n    i32.const 0\n    local.set 3\n    block\n      loop\n        local.get 3\n        local.get 1\n        i32.lt_s\n        i32.eqz\n        br_if 1\n        block\n          local.get 0\n          local.get 3\n          i32.const 4\n          i32.mul\n          i32.add\n          local.tee 4\n          i32.eqz\n          if\n            i32.const 3\n            call $kcc_runtime_error\n          end\n          local.get 4\n          i32.load\n          local.get 2\n          i32.eq\n          if\n            local.get 0\n            local.get 3\n            i32.const 4\n            i32.mul\n            i32.add\n            return\n          end\n        end\n        local.get 3\n        i32.const 1\n        i32.add\n        local.tee 3\n        drop\n        global.get $fuel\n        i32.const 1\n        i32.sub\n        global.set $fuel\n        global.get $fuel\n        i32.eqz\n        if\n          i32.const 1\n          call $kcc_runtime_error\n        end\n        br 0\n      end\n    end\n    i32.const 0\n    return\n    i32.const 0\n  )\n  (func $main (export \"main\") (result i32)\n    (local i32 i32 i32 i32)\n    i32.const 3\n    i32.const 4\n    i32.mul\n    local.tee 2\n    i32.const 2\n    call $__kcc_new\n    local.tee 3\n    local.get 2\n    call $__kcc_zero\n    local.get 3\n    local.set 0\n    local.get 0\n    i32.const 3\n    i32.const 7\n    call $find\n    local.set 1\n    local.get 1\n    local.tee 2\n    i32.eqz\n    if\n      i32.const 3\n      call $kcc_runtime_error\n    end\n    local.get 2\n    i32.load\n    call $print_i32\n    local.get 0\n    i32.const 2\n    call $__kcc_delete\n    i32.const 0\n    return\n    i32.const 0\n  )\n  (data (i32.const 16) \"\\00\\40\\43\\4b\\ee\\4e\\43\\4b\\00\\00\\00\\00\\00\\00\\00\\00\\00\\00\\00\\00\\00\\00\\00\\00\\00\\00\\00\\00\\00\\00\\00\\00\")\n)\n"}</script>
+<script>
+"use strict";
+const DATA = JSON.parse(document.getElementById("kcc-data").textContent);
+const $ = (id) => document.getElementById(id);
+
+function fromBase64(s) {
+  const bin = atob(s);
+  const u = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+  return u;
+}
+
+const RUNTIME_ERRORS = {
+  1: "цикл крутиться надто довго (скінчилось паливо)",
+  2: "переповнення стека (надто глибока рекурсія)",
+  3: "розіменування nullptr",
+  4: "подвійне звільнення: delete вже звільненого блоку",
+  5: "delete адреси, яку не повертав new",
+  6: "delete і delete[] не в парі з new і new[]",
+  7: "від'ємний розмір масиву в new[]",
+  8: "скінчилася пам'ять",
+};
+const TIME_LIMIT_MS = 5000;
+const OUTPUT_LIMIT = 1 << 20;
+
+// Виконати модуль. Працює і в головному потоці, і у Worker-і, тому все
+// потрібне отримує аргументами. Функції, які програма може оголосити як
+// extern "C" і викликати: putchar, print_i32, print_bool.
+async function executeWasm(bytes, RUNTIME_ERRORS, OUTPUT_LIMIT, onOutput) {
+  const mod = await WebAssembly.compile(bytes);
+  let buf = [], total = 0;
+  const flush = () => { if (buf.length) { onOutput(new Uint8Array(buf)); buf = []; } };
+  const push = (b) => {
+    if (++total > OUTPUT_LIMIT) throw new Error("забагато виводу (понад 1 МБ)");
+    buf.push(b);
+    if (buf.length >= 4096) flush();
+  };
+  const enc = new TextEncoder();
+  const put = (s) => { for (const b of enc.encode(s)) push(b); };
+  const known = {
+    putchar: (c) => { push(c & 255); return c; },
+    print_i32: (v) => put(String(v)),
+    print_bool: (v) => put(v ? "true" : "false"),
+    kcc_runtime_error: (code) => { throw new Error(RUNTIME_ERRORS[code] || "помилка " + code); },
+  };
+  const env = {};
+  for (const imp of WebAssembly.Module.imports(mod)) {
+    if (imp.module !== "env" || imp.kind !== "function")
+      throw new Error("незнайомий імпорт " + imp.module + "." + imp.name);
+    env[imp.name] = known[imp.name] || (() => { throw new Error("функції " + imp.name + " немає на сторінці"); });
+  }
+  const inst = await WebAssembly.instantiate(mod, { env });
+  let ret = null, trap = null, heap = null;
+  try { ret = inst.exports.main(); } catch (e) { trap = String((e && e.message) || e); }
+  flush();
+  const x = inst.exports;
+  if (x.__kcc_heap_live_blocks)
+    heap = { allocs: x.__kcc_heap_total_allocs(), blocks: x.__kcc_heap_live_blocks(), bytes: x.__kcc_heap_live_bytes() };
+  return { ret, trap, heap };
+}
+
+// Програма йде в окремому потоці: якщо вона зависне, сторінка живе, а потік
+// зупиняється через TIME_LIMIT_MS. Немає Worker-а — запускаємо тут, тоді від
+// вічного циклу береже «паливо» в самому модулі.
+function runInWorker(bytes) {
+  return new Promise((resolve, reject) => {
+    const src = "postMessage({ready:true});" +
+      "const RUNTIME_ERRORS=" + JSON.stringify(RUNTIME_ERRORS) + ";const OUTPUT_LIMIT=" + OUTPUT_LIMIT + ";" +
+      executeWasm.toString() +
+      ";onmessage=async(e)=>{try{const r=await executeWasm(e.data,RUNTIME_ERRORS,OUTPUT_LIMIT,(c)=>postMessage({out:c}));" +
+      "postMessage({done:r});}catch(err){postMessage({fail:String((err&&err.message)||err)});}};";
+    let worker;
+    try {
+      worker = new Worker(URL.createObjectURL(new Blob([src], { type: "text/javascript" })));
+    } catch (e) { reject(e); return; }
+    const chunks = [];
+    let timer = null;
+    const finish = (r) => { clearTimeout(timer); worker.terminate(); r.chunks = chunks; resolve(r); };
+    const startTimer = setTimeout(() => { worker.terminate(); reject(new Error("Worker не стартував")); }, 2000);
+    worker.onmessage = (e) => {
+      const m = e.data;
+      if (m.ready) {
+        clearTimeout(startTimer);
+        timer = setTimeout(() => finish({ ret: null, trap: null, timeout: true }), TIME_LIMIT_MS);
+        worker.postMessage(bytes);
+      } else if (m.out) {
+        chunks.push(m.out);
+      } else if (m.fail) {
+        finish({ ret: null, trap: m.fail });
+      } else if (m.done) {
+        finish(m.done);
+      }
+    };
+    worker.onerror = (e) => {
+      clearTimeout(startTimer);
+      if (timer === null) { worker.terminate(); reject(new Error("Worker недоступний")); }
+      else finish({ ret: null, trap: e.message || "помилка у Worker" });
+    };
+  });
+}
+
+async function runProgram(bytes) {
+  let r;
+  try {
+    r = await runInWorker(bytes);
+  } catch (e) {
+    const chunks = [];
+    r = await executeWasm(bytes, RUNTIME_ERRORS, OUTPUT_LIMIT, (c) => chunks.push(c));
+    r.chunks = chunks;
+  }
+  const size = r.chunks.reduce((n, c) => n + c.length, 0);
+  const all = new Uint8Array(size);
+  let at = 0;
+  for (const c of r.chunks) { all.set(c, at); at += c.length; }
+  r.text = new TextDecoder().decode(all);
+  return r;
+}
+
+// ---- компілятор усередині сторінки (якщо вшито) ----
+class KccFail extends Error {}
+let compilerModule = null;
+
+async function compileSource(src) {
+  if (!compilerModule) compilerModule = await WebAssembly.compile(fromBase64(DATA.compiler));
+  // Свіжий екземпляр на кожну компіляцію: після помилки стан старого не потрібен.
+  let inst = null, failure = null;
+  const mem = () => new Uint8Array(inst.exports.memory.buffer);
+  const text = (p, n) => new TextDecoder().decode(mem().subarray(p, p + n));
+  const imports = {};
+  for (const imp of WebAssembly.Module.imports(compilerModule)) {
+    imports[imp.module] = imports[imp.module] || {};
+    imports[imp.module][imp.name] = () => 8;  // WASI-заглушки: файлів тут немає
+  }
+  imports.env.kcc_fail = (line, col, p, n) => { failure = { line, col, msg: text(p, n) }; throw new KccFail(); };
+  inst = await WebAssembly.instantiate(compilerModule, imports);
+  inst.exports._initialize();
+  const bytes = new TextEncoder().encode(src);
+  const p = inst.exports.kcc_alloc(bytes.length + 1);
+  mem().set(bytes, p);
+  try {
+    inst.exports.kcc_compile(p, bytes.length, 1);
+  } catch (e) {
+    if (failure) return { error: failure };
+    throw e;
+  }
+  const e = inst.exports;
+  return {
+    wasm: mem().slice(e.kcc_wasm_ptr(), e.kcc_wasm_ptr() + e.kcc_wasm_len()),
+    wat: text(e.kcc_wat_ptr(), e.kcc_wat_len()),
+    stats: JSON.parse(text(e.kcc_stats_ptr(), e.kcc_stats_len())),
+  };
+}
+
+function showStats(s, wasmLen) {
+  if (!s) { $("stats").textContent = wasmLen ? "Розмір модуля: " + wasmLen + " Б" : ""; return; }
+  $("stats").textContent =
+    "Модуль: " + wasmLen + " Б · арена: " + s.arena_used + " з " + s.arena_reserved + " Б у " +
+    s.arena_chunks + " шматк., " + s.arena_allocs + " виділень · пул символів: пік " +
+    s.sym_peak + ", створено " + s.sym_created + ", блоків " + s.sym_blocks;
+}
+
+function showRun(r) {
+  $("output").textContent = r.text;
+  if (r.timeout) {
+    $("status").className = "err";
+    $("status").textContent = "Зупинено: програма працювала довше " + TIME_LIMIT_MS / 1000 + " с (схоже на нескінченний цикл)";
+  } else if (r.trap) {
+    $("status").className = "err";
+    $("status").textContent = "Помилка виконання: " + r.trap;
+  } else {
+    $("status").className = "ret";
+    $("status").textContent = "main повернула " + r.ret + " (код виходу " + (((r.ret % 256) + 256) % 256) + ")";
+  }
+  if (r.heap) {
+    const h = r.heap;
+    $("heap").className = h.blocks ? "err" : "stats";
+    $("heap").textContent = "Купа: виділень " + h.allocs + ", не звільнено " + h.blocks + " блоків (" + h.bytes + " Б)" +
+      (h.blocks ? " — витік пам'яті" : "");
+  } else {
+    $("heap").textContent = "";
+  }
+}
+
+async function go() {
+  $("go").disabled = true;
+  $("status").className = ""; $("status").textContent = "…";
+  try {
+    if (DATA.compiler) {
+      const c = await compileSource($("source").value);
+      if (c.error) {
+        $("output").textContent = "";
+        $("status").className = "err";
+        $("status").textContent = "Рядок " + c.error.line + ", колонка " + c.error.col + ": " + c.error.msg;
+        $("wat").textContent = ""; $("stats").textContent = "";
+        return;
+      }
+      $("wat").textContent = c.wat;
+      showStats(c.stats, c.wasm.length);
+      showRun(await runProgram(c.wasm));
+    } else {
+      const bytes = fromBase64(DATA.program);
+      showStats(DATA.stats, bytes.length);
+      showRun(await runProgram(bytes));
+    }
+  } catch (e) {
+    $("status").className = "err";
+    $("status").textContent = "Помилка: " + e.message;
+  } finally {
+    $("go").disabled = false;
+  }
+}
+
+function init() {
+  if (DATA.compiler) {
+    $("src-title").textContent = "Програма (можна редагувати)";
+    $("go").textContent = "Компілювати й запустити";
+    $("source").hidden = false;
+    const ex = DATA.examples || [];
+    if (ex.length) {
+      $("examples-row").hidden = false;
+      ex.forEach((e, i) => { const o = document.createElement("option"); o.value = i; o.textContent = e.name; $("examples").appendChild(o); });
+      $("examples").onchange = () => { $("source").value = ex[$("examples").value].source; };
+      $("source").value = ex[0].source;
+    }
+    $("source").addEventListener("keydown", (e) => {
+      if (e.key === "Tab") { e.preventDefault(); document.execCommand("insertText", false, "    "); }
+    });
+  } else {
+    $("src-title").textContent = DATA.name || "Програма";
+    $("source-view").hidden = false;
+    $("source-view").textContent = DATA.source;
+    $("wat").textContent = DATA.wat || "";
+  }
+  $("go").onclick = go;
+  if (!DATA.compiler) go();
+}
+init();
+</script>
+</body>
+</html>

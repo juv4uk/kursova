@@ -1,19 +1,24 @@
 // Синтаксичний аналізатор (рекурсивний спуск) разом із перевіркою імен і типів.
-// Вузли дерева створюються в арені; символи — у пулі таблиці символів.
+// Вузли дерева, змінні й складені типи створюються в арені; символи — у пулі
+// таблиці символів.
 #pragma once
 
+#include <optional>
 #include <vector>
 
-#include "chunk_arena.hpp"
 #include "ast.hpp"
+#include "chunk_arena.hpp"
 #include "lexer.hpp"
 #include "symtab.hpp"
+#include "types.hpp"
 
 namespace kcc {
 
 class Parser {
 public:
-    Parser(const std::vector<Token>& tokens, ChunkArena& arena);
+    // tokens — прелюдія і програма користувача поспіль; user_start — індекс
+    // першого токена користувача (функції до нього позначаються як runtime).
+    Parser(const std::vector<Token>& tokens, std::size_t user_start, ChunkArena& arena);
     Program parse_program();
 
     const PoolStats& symbol_stats() const { return syms_.symbol_stats(); }
@@ -27,10 +32,18 @@ private:
     const Token& expect(Tok k, const char* what);
     [[noreturn]] void error_at(SrcLoc loc, const std::string& msg) const;
 
+    // типи й декларатори
+    bool at_type() const;
+    const Type* parse_base_type();
+    const Type* parse_pointer_suffix(const Type* t);
+    const Type* parse_type_id();                          // базовий тип + '*' (без імені, без '&')
+    const Type* parse_declarator_type(const Type* base);  // '*'... ['&']
+
     // верхній рівень
     void parse_top_level(std::vector<FuncDecl*>& funcs);
-    bool at_type() const;
-    const Type* parse_type();
+    void parse_function(const Type* ret, const Token& name, bool extern_c, std::vector<FuncDecl*>& funcs);
+    void parse_globals(const Type* base, const Type* first_type, const Token& first_name);
+    std::optional<std::int32_t> eval_const(const Expr* e) const;
 
     // інструкції
     Block* parse_block(bool new_scope);
@@ -40,6 +53,7 @@ private:
     Stmt* parse_while();
     Stmt* parse_for();
     Stmt* parse_return();
+    Stmt* parse_delete();
 
     // вирази (від найнижчого пріоритету)
     Expr* parse_expr();
@@ -54,11 +68,24 @@ private:
     Expr* parse_unary();
     Expr* parse_postfix();
     Expr* parse_primary();
+    Expr* parse_new(SrcLoc loc);
+    Expr* parse_builtin(const Token& name);
 
+    // типізація
     Expr* make_binary(Tok op, Expr* l, Expr* r, SrcLoc loc);
-    VarRef* as_lvalue(Expr* e, const char* what);
-    void require_value(Expr* e) const;
-    std::uint32_t new_local();
+    Expr* make_var_ref(LocalVar* v, SrcLoc loc);
+    Expr* make_deref(Expr* ptr, SrcLoc loc, bool from_reference = false);
+    Expr* make_addr_of(Expr* lvalue, SrcLoc loc);
+    Expr* make_cast(Expr* e, const Type* to);
+    Expr* convert(Expr* e, const Type* to, const char* where);
+    Expr* bind_reference(Expr* e, const Type* ref_type, const char* where);
+    bool is_lvalue(const Expr* e) const;
+    void require_lvalue(const Expr* e, const char* what) const;
+    void require_modifiable(const Expr* e, const char* what) const;
+    void require_value(const Expr* e) const;
+    void require_scalar(const Expr* e, const char* where) const;
+    LocalVar* new_local(std::string_view name, const Type* type, SrcLoc loc);
+    FuncDecl* runtime_func(const char* name, SrcLoc loc);
 
     template <class T>
     T* node() {
@@ -67,9 +94,13 @@ private:
 
     const std::vector<Token>& toks_;
     std::size_t pos_ = 0;
+    std::size_t user_start_;
     ChunkArena& arena_;
+    TypeTable types_;
     SymbolTable syms_;
     FuncDecl* current_func_ = nullptr;
+    std::vector<LocalVar*> current_locals_;
+    std::vector<LocalVar*> globals_;
     int loop_depth_ = 0;
 };
 
