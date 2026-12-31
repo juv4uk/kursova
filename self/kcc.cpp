@@ -1186,6 +1186,17 @@ Ty parse_primary() {
     return TY_VOID;
 }
 
+// Індексація будь-якого виразу-вказівника: b.data[i], p->next[i], (p + 1)[i].
+Ty parse_index_postfix(Ty t) {
+    while (is("[") && is_pointer(t)) {
+        int address = index_address(t);
+        emit_local(OP_LOCAL_GET, address);
+        emit_field_load(pointer_base_type(t));
+        t = pointer_base_type(t);
+    }
+    return t;
+}
+
 Ty parse_unary() {
     if (accept("new")) {
         Ty element = parse_type(nullptr);
@@ -1313,7 +1324,7 @@ Ty parse_unary() {
         }
         error("змінну не оголошено");
     }
-    return parse_primary();
+    return parse_index_postfix(parse_primary());
 }
 
 // s.f і p->f: адреса поля в стеку, далі читання або присвоєння.
