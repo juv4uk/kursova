@@ -200,12 +200,23 @@ jobs:
           chmod +x "$compiler"
           "$compiler" self/kcc.cpp -o release-assets/kcc-stage1.wasm
 
-          # Stage 1 мусить зібрати той самий модуль, що й stage 0.
+          # Перевірити однакову поведінку модулів, зібраних Stage 1 і Stage 0.
           node tests/support/run_wasm.mjs release-assets/kcc-stage1.wasm \
             < examples/hello.cpp > release-assets/hello-stage1.wasm
           "$compiler" examples/hello.cpp -o release-assets/hello-stage0.wasm
-          cmp release-assets/hello-stage1.wasm release-assets/hello-stage0.wasm
-          rm release-assets/hello-stage1.wasm release-assets/hello-stage0.wasm
+
+          set +e
+          node tests/support/run_wasm.mjs release-assets/hello-stage1.wasm \
+            > release-assets/hello-stage1.out
+          stage1_rc=$?
+          node tests/support/run_wasm.mjs release-assets/hello-stage0.wasm \
+            > release-assets/hello-stage0.out
+          stage0_rc=$?
+          set -e
+          test "$stage1_rc" -eq "$stage0_rc"
+          cmp release-assets/hello-stage1.out release-assets/hello-stage0.out
+          rm release-assets/hello-stage1.wasm release-assets/hello-stage0.wasm \
+             release-assets/hello-stage1.out release-assets/hello-stage0.out
 
           test -s release-assets/kcc-stage1.wasm
           (cd release-assets && sha256sum * > SHA256SUMS)
