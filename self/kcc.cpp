@@ -1190,9 +1190,12 @@ int index_address_array(Ty aty) {
     return address;
 }
 
+Ty parse_member_from_address(Ty cur_ty, bool base_const);
+Ty parse_index_postfix(Ty t);
+
 // a[i] для масиву: адреса масиву вже на стеку, cur - '['. Елемент-масив
-// (двовимірний) дає адресу рядка; елемент-структура поки відмова.
-Ty array_index_expr(Ty aty) {
+// дає адресу вкладеного масиву, а елемент-структура — адресу об'єкта.
+Ty array_index_expr(Ty aty, bool base_const) {
     Ty elem = array_elem(aty);
     int esize = size_of(elem);
     expect("[");
@@ -1208,10 +1211,14 @@ Ty array_index_expr(Ty aty) {
     emit_local(OP_LOCAL_SET, address);
     if (is_array(elem)) {
         emit_local(OP_LOCAL_GET, address);
-        if (is("[")) return array_index_expr(elem);
+        if (is("[")) return array_index_expr(elem, base_const);
         return make_pointer_type(array_elem(elem), false);
     }
-    if (is_struct(elem)) error("елемент-структура масиву поки не підтримується");
+    if (is_struct(elem)) {
+        emit_local(OP_LOCAL_GET, address);
+        if (is(".") || is("->")) return parse_member_from_address(elem, base_const);
+        return struct_ptr_ty(struct_index(elem));
+    }
     emit_local(OP_LOCAL_GET, address);
     emit_field_load(elem);
     return elem;
@@ -1293,11 +1300,14 @@ Ty parse_primary() {
             }
             if (is_array(l->ty)) {
                 emit_local_address(l->index);
-                if (is("[")) return array_index_expr(l->ty);
+                if (is("[")) return array_index_expr(l->ty, l->is_const);
                 return make_pointer_type(array_elem(l->ty), false);
             }
             emit_local_load(l->index, l->ty);
-            if (is("[") && is_pointer(l->ty)) return index_read(l->ty);
+            if (is("[") && is_pointer(l->ty)) {
+                if (is_struct_ptr(l->ty)) return parse_index_postfix(l->ty);
+                return index_read(l->ty);
+            }
             return l->ty;
         }
         int g = find_global(cur.text);
@@ -1310,11 +1320,14 @@ Ty parse_primary() {
             }
             if (is_array(globals[g].ty)) {
                 emit_const(globals[g].address);
-                if (is("[")) return array_index_expr(globals[g].ty);
+                if (is("[")) return array_index_expr(globals[g].ty, globals[g].is_const);
                 return make_pointer_type(array_elem(globals[g].ty), false);
             }
             emit_global_get(g);
-            if (is("[") && is_pointer(globals[g].ty)) return index_read(globals[g].ty);
+            if (is("[") && is_pointer(globals[g].ty)) {
+                if (is_struct_ptr(globals[g].ty)) return parse_index_postfix(globals[g].ty);
+                return index_read(globals[g].ty);
+            }
             return globals[g].ty;
         }
         int e = find_enum_constant(cur.text);
@@ -1333,6 +1346,15 @@ Ty parse_primary() {
 Ty parse_index_postfix(Ty t) {
     while (is("[") && is_pointer(t)) {
         int address = index_address(t);
+        if (is_struct_ptr(t)) {
+            Ty elem = struct_ty(struct_index(t));
+            emit_local(OP_LOCAL_GET, address);
+            if (is(".") || is("->")) {
+                t = parse_member_from_address(elem, false);
+                continue;
+            }
+            return t;
+        }
         emit_local(OP_LOCAL_GET, address);
         emit_field_load(pointer_base_type(t));
         t = pointer_base_type(t);
@@ -1473,35 +1495,7 @@ Ty parse_unary() {
 // s.f і p->f: адреса поля в стеку, далі читання або присвоєння.
 // База - локальна чи глобальна структура (`.`) або вказівник на структуру
 // (`->`); ланцюжок `a.b.c` чи `p->f->g` іде далі тим самим шляхом.
-Ty parse_member() {
-    char name[MAX_TEXT];
-    copy_str(name, cur.text, MAX_TEXT);
-    advance();
-    Ty cur_ty;
-    bool base_const = false;
-    Local* l = find_local(name);
-    if (l) {
-        if (is_struct_ref(l->ty) || is_const_struct_ref(l->ty)) {
-            base_const = is_const_struct_ref(l->ty);
-            emit_local_address(l->index);
-            emit_i32_load();  // адреса об'єкта, на який указує посилання
-            cur_ty = ref_target(l->ty);
-        } else {
-            if (!is_struct(l->ty) && !is_struct_ptr(l->ty))
-                error("поле лише в структури або вказівника на структуру");
-            emit_local_address(l->index);
-            cur_ty = l->ty;
-            if (l->is_const) base_const = true;
-        }
-    } else {
-        int g = find_global(name);
-        if (g < 0) error("змінну не оголошено");
-        if (!is_struct(globals[g].ty) && !is_struct_ptr(globals[g].ty))
-            error("поле лише в структури або вказівника на структуру");
-        emit_const(globals[g].address);
-        cur_ty = globals[g].ty;
-        if (globals[g].is_const) base_const = true;
-    }
+Ty parse_member_from_address(Ty cur_ty, bool base_const) {
     for (;;) {
         if (accept(".")) {
             if (!is_struct(cur_ty)) error("'.' потребує структури");
@@ -1531,8 +1525,14 @@ Ty parse_member() {
     if (is_array(cur_ty)) {
         if (!is("[")) return make_pointer_type(array_elem(cur_ty), false);
         Ty elem = array_elem(cur_ty);
-        if (is_array(elem) || is_struct(elem))
-            error("елемент такого масиву поля поки не підтримується");
+        if (is_array(elem))
+            error("вкладені масиви поля поки не підтримуються");
+        if (is_struct(elem)) {
+            int address = index_address_array(cur_ty);
+            emit_local(OP_LOCAL_GET, address);
+            if (is(".") || is("->")) return parse_member_from_address(elem, base_const);
+            return struct_ptr_ty(struct_index(elem));
+        }
         int address = index_address_array(cur_ty);
         if (at_assign_op(cur)) {
             bool plain = is("=");
@@ -1580,6 +1580,15 @@ Ty parse_member() {
         if (cur_ty == TY_CHAR) convert(TY_INT, TY_CHAR);
         emit_field_store(cur_ty);
         emit_local(OP_LOCAL_GET, old_value);
+        return cur_ty;
+    }
+    // Індекс елемента-масиву структур у полі: p.children[i].field.
+    if (is("[") && is_struct_ptr(cur_ty)) {
+        emit_field_load(cur_ty);
+        int address = index_address(cur_ty);
+        emit_local(OP_LOCAL_GET, address);
+        Ty elem = struct_ty(struct_index(cur_ty));
+        if (is(".") || is("->")) return parse_member_from_address(elem, base_const);
         return cur_ty;
     }
     // b.data[i] = v і читання b.data[i]: поле-вказівник індексується так само.
@@ -1647,8 +1656,41 @@ Ty parse_member() {
     }
     emit_field_load(cur_ty);
     return cur_ty;
+
 }
 
+Ty parse_member() {
+
+    char name[MAX_TEXT];
+    copy_str(name, cur.text, MAX_TEXT);
+    advance();
+    Ty cur_ty;
+    bool base_const = false;
+    Local* l = find_local(name);
+    if (l) {
+        if (is_struct_ref(l->ty) || is_const_struct_ref(l->ty)) {
+            base_const = is_const_struct_ref(l->ty);
+            emit_local_address(l->index);
+            emit_i32_load();  // адреса об'єкта, на який указує посилання
+            cur_ty = ref_target(l->ty);
+        } else {
+            if (!is_struct(l->ty) && !is_struct_ptr(l->ty))
+                error("поле лише в структури або вказівника на структуру");
+            emit_local_address(l->index);
+            cur_ty = l->ty;
+            if (l->is_const) base_const = true;
+        }
+    } else {
+        int g = find_global(name);
+        if (g < 0) error("змінну не оголошено");
+        if (!is_struct(globals[g].ty) && !is_struct_ptr(globals[g].ty))
+            error("поле лише в структури або вказівника на структуру");
+        emit_const(globals[g].address);
+        cur_ty = globals[g].ty;
+        if (globals[g].is_const) base_const = true;
+    }
+    return parse_member_from_address(cur_ty, base_const);
+}
 Ty parse_mul() {
     Ty t = parse_unary();
     while (is("*") || is("/") || is("%")) {
@@ -1666,6 +1708,7 @@ Ty parse_mul() {
 }
 
 int pointer_element_size(Ty pointer) {
+    if (is_struct_ptr(pointer)) return size_of(struct_ty(struct_index(pointer)));
     Ty base = pointer_base_type(pointer);
     if (base == TY_INT || base == TY_UINT) return 4;
     if (base == TY_BOOL || base == TY_CHAR) return 1;
