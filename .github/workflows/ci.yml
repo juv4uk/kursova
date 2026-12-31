@@ -222,17 +222,19 @@ jobs:
           if node tests/support/run_wasm.mjs release-assets/kcc-stage1.wasm \
               < self/kcc.cpp > release-assets/kcc-stage2.wasm \
               2> release-assets/kcc-stage2.log && test -s release-assets/kcc-stage2.wasm; then
-            node tests/support/run_wasm.mjs release-assets/kcc-stage2.wasm \
-              < examples/hello.cpp > release-assets/hello-stage2.wasm
-            set +e
-            node tests/support/run_wasm.mjs release-assets/hello-stage2.wasm \
-              > release-assets/hello-stage2.out
-            stage2_rc=$?
-            set -e
-            if [ "$stage2_rc" -eq "$stage0_rc" ] && \
-               cmp -s release-assets/hello-stage2.out release-assets/hello-stage0.out; then
-              stage2_ok=1
-              echo "::notice::Stage 1 самостійно зібрав Stage 2; Stage 2 узгоджений зі Stage 0 на hello.cpp."
+            if node tests/support/run_wasm.mjs release-assets/kcc-stage2.wasm \
+                < examples/hello.cpp > release-assets/hello-stage2.wasm && \
+               test -s release-assets/hello-stage2.wasm; then
+              set +e
+              node tests/support/run_wasm.mjs release-assets/hello-stage2.wasm \
+                > release-assets/hello-stage2.out
+              stage2_rc=$?
+              set -e
+              if [ "$stage2_rc" -eq "$stage0_rc" ] && \
+                 cmp -s release-assets/hello-stage2.out release-assets/hello-stage0.out; then
+                stage2_ok=1
+                echo "::notice::Stage 1 самостійно зібрав Stage 2; Stage 2 узгоджений зі Stage 0 на hello.cpp."
+              fi
             fi
           fi
           if [ "$stage2_ok" -eq 0 ]; then
