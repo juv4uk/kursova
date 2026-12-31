@@ -2098,6 +2098,7 @@ void parse_function() {
             if (n == MAX_PARAMS) error("забагато параметрів");
             param_const[n] = false;
             params[n] = parse_type(&param_const[n]);
+            if (is("&")) error("посилання в параметрі поки не підтримується");
             if (params[n] == TY_VOID) error("параметр не може мати тип void");
             if (is_struct(params[n])) error("структура за значенням у параметрі поки не підтримується");
             pnames[n][0] = '\0';
