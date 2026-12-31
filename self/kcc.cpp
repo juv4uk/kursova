@@ -787,6 +787,7 @@ void emit_wasm_global_set(int index) {
 }
 
 const int STACK_POINTER_GLOBAL = 0;
+const int HEAP_GLOBAL = 1;  // початок купи: росте вгору від даних, стек — вниз від 65536
 
 void emit_local_address(int slot) {
     emit_wasm_global_get(STACK_POINTER_GLOBAL);
@@ -826,6 +827,14 @@ void emit_null_check(int address_index) {
     emit(OP_CALL);
     buf_uleb(*code, static_cast<unsigned>(runtime_error));
     close_block();
+}
+
+void emit_runtime_error(int error_code) {
+    int runtime_error = find_func("kcc_runtime_error");
+    if (runtime_error < 0) error("немає імпорту kcc_runtime_error");
+    emit_const(error_code);
+    emit(OP_CALL);
+    buf_uleb(*code, static_cast<unsigned>(runtime_error));
 }
 
 void emit_br(int op, int label) {
@@ -1081,6 +1090,44 @@ Ty parse_primary() {
 }
 
 Ty parse_unary() {
+    if (accept("new")) {
+        Ty element = parse_type(nullptr);
+        if (element == TY_VOID) error("new не для void");
+        Ty pointer = make_pointer_type(element, false);
+        if (pointer == TY_VOID) error("new для цього типу поки не підтримується");
+        if (accept("[")) {
+            Ty count = parse_assign();
+            expect("]");
+            convert(count, TY_INT);
+        } else {
+            emit_const(1);
+        }
+        emit_const(pointer_element_size(pointer));
+        emit(OP_I32_MUL);
+        int size_temp = alloc_temp();
+        emit_local(OP_LOCAL_SET, size_temp);
+        emit_local(OP_LOCAL_GET, size_temp);
+        emit_const(0);
+        emit(OP_I32_LT_S);
+        open_block(OP_IF, BLOCK_EMPTY);
+        emit_runtime_error(7);
+        close_block();
+        int pointer_temp = alloc_temp();
+        emit_wasm_global_get(HEAP_GLOBAL);
+        emit_local(OP_LOCAL_SET, pointer_temp);
+        emit_wasm_global_get(HEAP_GLOBAL);
+        emit_local(OP_LOCAL_GET, size_temp);
+        emit(OP_I32_ADD);
+        emit_wasm_global_set(HEAP_GLOBAL);
+        emit_wasm_global_get(HEAP_GLOBAL);
+        emit_wasm_global_get(STACK_POINTER_GLOBAL);
+        emit(OP_I32_GT_U);
+        open_block(OP_IF, BLOCK_EMPTY);
+        emit_runtime_error(8);
+        close_block();
+        emit_local(OP_LOCAL_GET, pointer_temp);
+        return pointer;
+    }
     if (accept("&")) {
         if (cur.kind != IDENT) error("адресується лише змінна");
         Local* local = find_local(cur.text);
@@ -1787,6 +1834,12 @@ void parse_stmt() {
         if (nloops == 0) error("'continue' поза циклом");
         emit_br(OP_BR, cont_label[nloops - 1]);
         expect(";");
+    } else if (accept("delete")) {
+        if (accept("[")) expect("]");
+        Ty pointer = parse_assign();
+        if (!is_pointer(pointer)) error("delete потребує типізований вказівник");
+        emit(OP_DROP);
+        expect(";");
     } else if (accept(";")) {
     } else {
         parse_expr_stmt();
@@ -2249,13 +2302,21 @@ void write_module() {
     buf_uleb(sec, 1u);
     buf_section(out, 5, sec);
 
-    // 6: прихований вказівник на верхівку стека; адреси змінних програми — в пам'яті.
+    // 6: верхівка стека (росте вниз від 65536) і початок купи new (росте вгору
+    // від даних; дані закінчуються на 4 + nglobals * 4).
     sec.len = 0;
-    buf_uleb(sec, 1u);
+    buf_uleb(sec, 2u);
     buf_byte(sec, 0x7f);
     buf_byte(sec, 0x01);
     buf_byte(sec, 0x41);
     buf_sleb(sec, 65536);
+    buf_byte(sec, 0x0b);
+    buf_byte(sec, 0x7f);
+    buf_byte(sec, 0x01);
+    buf_byte(sec, 0x41);
+    int heap_start = 4 + nglobals * 4;
+    while (heap_start % 8 != 0) ++heap_start;
+    buf_sleb(sec, heap_start);
     buf_byte(sec, 0x0b);
     buf_section(out, 6, sec);
 
