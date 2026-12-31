@@ -207,6 +207,14 @@ if(NODE_EXECUTABLE)
             $<TARGET_FILE:kcc> ${KCC_STAGE1} ${CMAKE_SOURCE_DIR}/tests/stage1-self-progress.txt
             ${CMAKE_SOURCE_DIR}/tests/support/run_wasm.mjs)
 
+  # Ланцюг самозбірки Stage 0 -> 1 -> 2 -> 3: поки Stage 1 не приймає весь
+  # self/kcc.cpp, тест друкує SELF-COMPILE-NOT-YET і не падає; далі вимагає
+  # Stage 2 == Stage 3 байт у байт.
+  add_test(NAME self_compile_chain
+    COMMAND ${NODE_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/support/check_self_compile.mjs
+            $<TARGET_FILE:kcc> ${KCC_STAGE1} ${CMAKE_SOURCE_DIR}/tests/support/run_wasm.mjs
+            ${CMAKE_SOURCE_DIR}/examples/hello.cpp)
+
   # JS самих сторінок під node з підробкою DOM
   set(KCC_CHECK_PAGE ${CMAKE_SOURCE_DIR}/tests/support/check_page.mjs)
   if(EXISTS ${CMAKE_SOURCE_DIR}/examples/primes.cpp)

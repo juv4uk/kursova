@@ -280,6 +280,17 @@ WebAssembly. Унікальні рядки зберігаються в пулі;
 `error_string_const.cpp`. Після C6/C7 ratchet пройшов масиви структур і сталі глобальні вирази;
 поточний blocker — `line=1255`, описаний вище.
 
+**Ланцюг самозбірки в CTest — `self_compile_chain`.** `tests/support/check_self_compile.mjs`
+проходить ланцюг Stage 0 → Stage 1 → Stage 2 → Stage 3: Stage 0 збирає
+`self/kcc.cpp` у `kcc-stage1.wasm`, Stage 1 збирає той самий файл у Stage 2,
+Stage 2 — у Stage 3; Stage 2 і Stage 3 мусять збігтися байт у байт, а Stage 2
+на `examples/hello.cpp` — дати той самий вивід і код, що Stage 0. Поки Stage 1
+не приймає весь `self/kcc.cpp`, тест не падає: друкує
+`SELF-COMPILE-NOT-YET: Stage 1 не збирає self/kcc.cpp (код 1): self: рядок N: …`
+і виходить з кодом 0 — тож CI показує поточну стіну й автоматично перевірить
+нерухому точку, щойно вона впаде.
+
+
 ## Обов'язкові задачі Stage 1
 
 1. [x] [`const`-кваліфіковані типи](https://github.com/juv4uk/kursova/issues/2) —
