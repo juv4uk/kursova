@@ -171,6 +171,27 @@ if(NODE_EXECUTABLE)
               -P ${CMAKE_SOURCE_DIR}/tests/support/run_runtime.cmake)
   endforeach()
 
+  # stage 1: self/kcc.cpp (kcc мовою kcc), зібраний stage 0, компілює програми
+  set(KCC_STAGE1 ${CMAKE_SOURCE_DIR}/self/kcc.cpp)
+  if(MSVC)
+    set(KCC_STAGE1_CXX "")
+  else()
+    set(KCC_STAGE1_CXX ${CMAKE_CXX_COMPILER})
+  endif()
+  file(GLOB KCC_STAGE1_TESTS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/tests/stage1/*.cpp)
+  foreach(ex hello factorial collatz fizzbuzz primes)
+    list(APPEND KCC_STAGE1_TESTS ${CMAKE_SOURCE_DIR}/examples/${ex}.cpp)
+  endforeach()
+  foreach(src ${KCC_STAGE1_TESTS})
+    get_filename_component(name ${src} NAME_WE)
+    add_test(NAME stage1_${name}
+      COMMAND ${CMAKE_COMMAND} -DKCC=$<TARGET_FILE:kcc> -DNODE=${NODE_EXECUTABLE}
+              -DCXX=${KCC_STAGE1_CXX} -DSRC=${src} -DSTAGE1=${KCC_STAGE1}
+              -DRUNNER=${CMAKE_SOURCE_DIR}/tests/support/run_wasm.mjs
+              -DWORK=${CMAKE_BINARY_DIR}/test-work/stage1_${name}
+              -P ${CMAKE_SOURCE_DIR}/tests/support/run_stage1.cmake)
+  endforeach()
+
   # JS самих сторінок під node з підробкою DOM
   set(KCC_CHECK_PAGE ${CMAKE_SOURCE_DIR}/tests/support/check_page.mjs)
   if(EXISTS ${CMAKE_SOURCE_DIR}/examples/primes.cpp)

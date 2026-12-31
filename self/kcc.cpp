@@ -1,0 +1,1074 @@
+// kcc мовою kcc — stage 1. Його збирає stage 0 (kcc на C++, src/), і він
+// так само компілює підмножину C++ у WebAssembly. Читає програму з вводу
+// (getchar) і віддає байти .wasm на вивід (putchar). Помилка — текст на
+// вивід і код виходу 1.
+//
+// За Віртом: один прохід. Парсер одразу пише код wasm, дерева розбору немає.
+// Зараз мова stage 1 — int, bool, void; функції з параметрами, extern "C"
+// імпорти; змінні в локалях wasm; if/else, while, for, break, continue,
+// return; усі оператори над int, && || ! з коротким обчисленням.
+// Ця сама програма — правильний C++, тож g++ теж її збирає: так перевіряємо,
+// що stage 1 у wasm і в рідній збірці дає ті самі байти.
+extern "C" int getchar();
+extern "C" int putchar(int c);
+extern "C" void exit(int code);
+
+// ------------------------------------------------------------ дрібниці
+
+void print_str(const char* s) {
+    while (*s) putchar(*s++);
+}
+
+void print_int(int v) {
+    if (v < 0) {
+        putchar('-');
+        v = -v;
+    }
+    if (v >= 10) print_int(v / 10);
+    putchar('0' + v % 10);
+}
+
+bool same(const char* a, const char* b) {
+    while (*a && *a == *b) {
+        ++a;
+        ++b;
+    }
+    return *a == *b;
+}
+
+void copy_str(char* dst, const char* src, int cap) {
+    int i = 0;
+    while (src[i] && i < cap - 1) {
+        dst[i] = src[i];
+        ++i;
+    }
+    dst[i] = '\0';
+}
+
+int str_len(const char* s) {
+    int n = 0;
+    while (s[n]) ++n;
+    return n;
+}
+
+// ------------------------------------------------------------ буфер байтів
+
+struct Buf {
+    char* data;
+    int len;
+    int cap;
+};
+
+void buf_init(Buf& b) {
+    b.cap = 256;
+    b.len = 0;
+    b.data = new char[b.cap];
+}
+
+void buf_free(Buf& b) {
+    delete[] b.data;
+    b.data = nullptr;
+    b.len = 0;
+    b.cap = 0;
+}
+
+void buf_byte(Buf& b, int x) {
+    if (b.len == b.cap) {
+        char* bigger = new char[b.cap * 2];
+        for (int i = 0; i < b.len; ++i) bigger[i] = b.data[i];
+        delete[] b.data;
+        b.data = bigger;
+        b.cap = b.cap * 2;
+    }
+    b.data[b.len++] = static_cast<char>(x & 0xff);
+}
+
+void buf_bytes(Buf& b, const Buf& src) {
+    for (int i = 0; i < src.len; ++i) buf_byte(b, src.data[i]);
+}
+
+// LEB128 без знака і зі знаком — так wasm пише всі числа.
+void buf_uleb(Buf& b, unsigned v) {
+    for (;;) {
+        unsigned byte = v & 0x7fu;
+        v >>= 7;
+        if (v != 0) byte |= 0x80u;
+        buf_byte(b, static_cast<int>(byte));
+        if (v == 0) return;
+    }
+}
+
+void buf_sleb(Buf& b, int v) {
+    for (;;) {
+        int byte = v & 0x7f;
+        v >>= 7;
+        bool done = (v == 0 && (byte & 0x40) == 0) || (v == -1 && (byte & 0x40) != 0);
+        if (!done) byte |= 0x80;
+        buf_byte(b, byte);
+        if (done) return;
+    }
+}
+
+void buf_name(Buf& b, const char* s) {
+    int n = str_len(s);
+    buf_uleb(b, static_cast<unsigned>(n));
+    for (int i = 0; i < n; ++i) buf_byte(b, s[i]);
+}
+
+// Секція wasm: id, розмір, вміст.
+void buf_section(Buf& out, int id, const Buf& content) {
+    buf_byte(out, id);
+    buf_uleb(out, static_cast<unsigned>(content.len));
+    buf_bytes(out, content);
+}
+
+// ------------------------------------------------------------ лексер
+
+enum Kind { END, IDENT, NUMBER, CHAR, STRING, PUNCT };
+
+const int MAX_TEXT = 64;
+
+struct Token {
+    Kind kind;
+    int line;
+    int value;
+    char text[MAX_TEXT];
+};
+
+struct Lexer {
+    int ch;
+    int ahead;
+    int line;
+};
+
+Lexer lx;
+Token cur;
+Token nxt;
+
+void error(const char* msg) {
+    print_str("self: рядок ");
+    print_int(cur.line);
+    print_str(": ");
+    print_str(msg);
+    if (cur.kind != END) {
+        print_str(" (біля '");
+        print_str(cur.text);
+        print_str("')");
+    }
+    putchar('\n');
+    exit(1);
+}
+
+void next_char() {
+    if (lx.ch == '\n') lx.line++;
+    lx.ch = lx.ahead;
+    if (lx.ahead != -1) lx.ahead = getchar();
+}
+
+bool is_letter(int c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'; }
+bool is_digit(int c) { return c >= '0' && c <= '9'; }
+
+void skip_space() {
+    for (;;) {
+        while (lx.ch == ' ' || lx.ch == '\t' || lx.ch == '\n' || lx.ch == '\r') next_char();
+        if (lx.ch == '/' && lx.ahead == '/') {
+            while (lx.ch != '\n' && lx.ch != -1) next_char();
+        } else if (lx.ch == '/' && lx.ahead == '*') {
+            next_char();
+            next_char();
+            while (!(lx.ch == '*' && lx.ahead == '/')) {
+                if (lx.ch == -1) error("незакритий коментар");
+                next_char();
+            }
+            next_char();
+            next_char();
+        } else {
+            return;
+        }
+    }
+}
+
+void take(Token& t) {
+    if (t.value < MAX_TEXT - 1) t.text[t.value++] = static_cast<char>(lx.ch);
+    next_char();
+}
+
+int escape() {
+    next_char();  // '\'
+    int c = lx.ch;
+    next_char();
+    switch (c) {
+        case 'n': return '\n';
+        case 't': return '\t';
+        case 'r': return '\r';
+        case '0': return 0;
+        case '\\': return '\\';
+        case '\'': return '\'';
+        case '"': return '"';
+        default: error("невідома послідовність \\"); return 0;
+    }
+}
+
+// Двосимвольні знаки.
+bool pair(int a, int b) {
+    switch (a) {
+        case '=':
+        case '!':
+        case '<':
+        case '>':
+        case '*':
+        case '/':
+        case '%': return b == '=';
+        case '+': return b == '=' || b == '+';
+        case '-': return b == '=' || b == '-' || b == '>';
+        case '&':
+        case '|': return b == a;
+        default: return false;
+    }
+}
+
+void lex(Token& t) {
+    skip_space();
+    t.line = lx.line;
+    t.value = 0;
+    t.text[0] = '\0';
+    if (lx.ch == -1) {
+        t.kind = END;
+        return;
+    }
+    if (is_letter(lx.ch)) {
+        while (is_letter(lx.ch) || is_digit(lx.ch)) take(t);
+        t.text[t.value] = '\0';
+        t.kind = IDENT;
+        return;
+    }
+    if (is_digit(lx.ch)) {
+        int v = 0;
+        while (is_digit(lx.ch)) {
+            v = v * 10 + (lx.ch - '0');
+            take(t);
+        }
+        t.text[t.value] = '\0';
+        t.kind = NUMBER;
+        t.value = v;
+        return;
+    }
+    if (lx.ch == '\'') {
+        next_char();
+        int c = lx.ch;
+        if (c == '\\') c = escape();
+        else next_char();
+        if (lx.ch != '\'') error("незакритий символьний літерал");
+        next_char();
+        t.kind = CHAR;
+        t.value = c;
+        t.text[0] = '\'';
+        t.text[1] = '\0';
+        return;
+    }
+    if (lx.ch == '"') {  // поки лише для extern "C"
+        next_char();
+        while (lx.ch != '"') {
+            if (lx.ch == -1 || lx.ch == '\n') error("незакритий рядок");
+            take(t);
+        }
+        next_char();
+        t.text[t.value] = '\0';
+        t.kind = STRING;
+        return;
+    }
+    t.kind = PUNCT;
+    int first = lx.ch;
+    take(t);
+    if (pair(first, lx.ch)) take(t);
+    t.text[t.value] = '\0';
+}
+
+void advance() {
+    cur = nxt;
+    lex(nxt);
+}
+
+bool is(const char* s) { return (cur.kind == PUNCT || cur.kind == IDENT) && same(cur.text, s); }
+
+bool accept(const char* s) {
+    if (!is(s)) return false;
+    advance();
+    return true;
+}
+
+void expect(const char* s) {
+    if (!accept(s)) {
+        print_str("self: рядок ");
+        print_int(cur.line);
+        print_str(": очікувалось '");
+        print_str(s);
+        print_str("', а маємо '");
+        print_str(cur.kind == END ? "кінець" : cur.text);
+        print_str("'\n");
+        exit(1);
+    }
+}
+
+void expect_ident(char* out) {
+    if (cur.kind != IDENT) error("очікувалось ім'я");
+    copy_str(out, cur.text, MAX_TEXT);
+    advance();
+}
+
+// ------------------------------------------------------------ типи й символи
+
+enum Ty { TY_VOID, TY_INT, TY_BOOL };
+
+const int MAX_PARAMS = 16;
+
+struct Func {
+    char name[MAX_TEXT];
+    Ty ret;
+    int nparams;
+    Ty params[MAX_PARAMS];
+    bool imported;
+    bool defined;
+    int type;
+    Buf code;  // тіло для секції коду
+};
+
+struct FuncType {
+    int nparams;
+    bool result;
+};
+
+struct Local {
+    char name[MAX_TEXT];
+    Ty ty;
+    int index;
+    int depth;
+};
+
+const int MAX_FUNCS = 256;
+const int MAX_TYPES = 64;
+const int MAX_LOCALS = 256;
+const int MAX_LOOPS = 32;
+
+Func funcs[MAX_FUNCS];
+int nfuncs = 0;
+bool seen_own = false;  // імпорти мають іти до першої власної функції: вони перші в нумерації
+FuncType types[MAX_TYPES];
+int ntypes = 0;
+
+Local locals[MAX_LOCALS];
+int nlocals = 0;
+int next_index = 0;  // наступний номер локалі wasm
+int scope_depth = 0;
+
+// Мітки break/continue як абсолютна глибина блоку; br бере відносну.
+int brk_label[MAX_LOOPS];
+int cont_label[MAX_LOOPS];
+int nloops = 0;
+int depth = 0;
+
+Func* fn = nullptr;  // функція, яку зараз компілюємо
+Buf* code = nullptr;
+
+int type_index(int nparams, bool result) {
+    for (int i = 0; i < ntypes; ++i)
+        if (types[i].nparams == nparams && types[i].result == result) return i;
+    if (ntypes == MAX_TYPES) error("забагато типів функцій");
+    types[ntypes].nparams = nparams;
+    types[ntypes].result = result;
+    return ntypes++;
+}
+
+int find_func(const char* name) {
+    for (int i = 0; i < nfuncs; ++i)
+        if (same(funcs[i].name, name)) return i;
+    return -1;
+}
+
+Local* find_local(const char* name) {
+    for (int i = nlocals - 1; i >= 0; --i)
+        if (same(locals[i].name, name)) return &locals[i];
+    return nullptr;
+}
+
+Local* add_local(const char* name, Ty ty) {
+    for (int i = nlocals - 1; i >= 0 && locals[i].depth == scope_depth; --i)
+        if (name[0] && same(locals[i].name, name)) error("змінну вже оголошено в цій області");
+    if (nlocals == MAX_LOCALS) error("забагато змінних");
+    Local* l = &locals[nlocals++];
+    copy_str(l->name, name, MAX_TEXT);
+    l->ty = ty;
+    l->index = next_index++;
+    l->depth = scope_depth;
+    return l;
+}
+
+void open_scope() { scope_depth++; }
+
+void close_scope() {
+    while (nlocals > 0 && locals[nlocals - 1].depth == scope_depth) nlocals--;
+    scope_depth--;
+}
+
+bool at_type() { return is("int") || is("bool") || is("void"); }
+
+Ty parse_type() {
+    if (accept("int")) return TY_INT;
+    if (accept("bool")) return TY_BOOL;
+    if (accept("void")) return TY_VOID;
+    error("очікувався тип");
+    return TY_VOID;
+}
+
+// ------------------------------------------------------------ код wasm
+
+enum Op {
+    OP_UNREACHABLE = 0x00,
+    OP_BLOCK = 0x02,
+    OP_LOOP = 0x03,
+    OP_IF = 0x04,
+    OP_ELSE = 0x05,
+    OP_END = 0x0b,
+    OP_BR = 0x0c,
+    OP_BR_IF = 0x0d,
+    OP_RETURN = 0x0f,
+    OP_CALL = 0x10,
+    OP_DROP = 0x1a,
+    OP_LOCAL_GET = 0x20,
+    OP_LOCAL_SET = 0x21,
+    OP_LOCAL_TEE = 0x22,
+    OP_I32_CONST = 0x41,
+    OP_I32_EQZ = 0x45,
+    OP_I32_EQ = 0x46,
+    OP_I32_NE = 0x47,
+    OP_I32_LT_S = 0x48,
+    OP_I32_GT_S = 0x4a,
+    OP_I32_LE_S = 0x4c,
+    OP_I32_GE_S = 0x4e,
+    OP_I32_ADD = 0x6a,
+    OP_I32_SUB = 0x6b,
+    OP_I32_MUL = 0x6c,
+    OP_I32_DIV_S = 0x6d,
+    OP_I32_REM_S = 0x6f
+};
+
+const int BLOCK_EMPTY = 0x40;
+const int BLOCK_I32 = 0x7f;
+
+void emit(int op) { buf_byte(*code, op); }
+
+void emit_const(int v) {
+    emit(OP_I32_CONST);
+    buf_sleb(*code, v);
+}
+
+void emit_local(int op, int index) {
+    emit(op);
+    buf_uleb(*code, static_cast<unsigned>(index));
+}
+
+void open_block(int op, int type) {
+    emit(op);
+    emit(type);
+    depth++;
+}
+
+void close_block() {
+    emit(OP_END);
+    depth--;
+}
+
+void emit_br(int op, int label) {
+    emit(op);
+    buf_uleb(*code, static_cast<unsigned>(depth - 1 - label));
+}
+
+// Значення на стеку -> bool (0/1), якщо воно ще не bool.
+void to_bool(Ty t) {
+    if (t == TY_VOID) error("вираз типу void не має значення");
+    if (t == TY_INT) {
+        emit_const(0);
+        emit(OP_I32_NE);
+    }
+}
+
+void convert(Ty from, Ty to) {
+    if (from == TY_VOID) error("вираз типу void не має значення");
+    if (to == TY_BOOL) to_bool(from);
+}
+
+int arith_op(const char* op) {
+    switch (op[0]) {
+        case '+': return OP_I32_ADD;
+        case '-': return OP_I32_SUB;
+        case '*': return OP_I32_MUL;
+        case '/': return OP_I32_DIV_S;
+        default: return OP_I32_REM_S;
+    }
+}
+
+// ------------------------------------------------------------ вирази
+
+Ty parse_assign();
+
+Ty parse_call(int f) {
+    advance();  // ім'я
+    expect("(");
+    Func* callee = &funcs[f];
+    int n = 0;
+    if (!is(")")) {
+        for (;;) {
+            if (n == callee->nparams) error("забагато аргументів");
+            Ty t = parse_assign();
+            convert(t, callee->params[n]);
+            ++n;
+            if (!accept(",")) break;
+        }
+    }
+    expect(")");
+    if (n != callee->nparams) error("замало аргументів");
+    emit(OP_CALL);
+    buf_uleb(*code, static_cast<unsigned>(f));
+    return callee->ret;
+}
+
+Local* local_named() {
+    if (cur.kind != IDENT) error("очікувалась змінна");
+    Local* l = find_local(cur.text);
+    if (!l) error("змінну не оголошено");
+    return l;
+}
+
+// i++ / i-- (значення — старе) і ++i / --i (значення — нове)
+Ty inc_dec(Local* l, bool increment, bool prefix) {
+    if (l->ty != TY_INT) error("++/-- лише для int");
+    emit_local(OP_LOCAL_GET, l->index);
+    if (!prefix) emit_local(OP_LOCAL_GET, l->index);
+    emit_const(1);
+    emit(increment ? OP_I32_ADD : OP_I32_SUB);
+    emit_local(prefix ? OP_LOCAL_TEE : OP_LOCAL_SET, l->index);
+    return TY_INT;
+}
+
+Ty parse_primary() {
+    if (cur.kind == NUMBER || cur.kind == CHAR) {
+        emit_const(cur.value);
+        advance();
+        return TY_INT;
+    }
+    if (accept("true")) {
+        emit_const(1);
+        return TY_BOOL;
+    }
+    if (accept("false")) {
+        emit_const(0);
+        return TY_BOOL;
+    }
+    if (accept("(")) {
+        Ty t = parse_assign();
+        expect(")");
+        return t;
+    }
+    if (cur.kind == IDENT) {
+        if (nxt.kind == PUNCT && same(nxt.text, "(")) {
+            int f = find_func(cur.text);
+            if (f < 0) error("функцію не оголошено");
+            return parse_call(f);
+        }
+        Local* l = local_named();
+        advance();
+        if (is("++") || is("--")) {
+            bool inc = is("++");
+            advance();
+            return inc_dec(l, inc, false);
+        }
+        emit_local(OP_LOCAL_GET, l->index);
+        return l->ty;
+    }
+    error("очікувався вираз");
+    return TY_VOID;
+}
+
+Ty parse_unary() {
+    if (accept("-")) {
+        emit_const(0);
+        Ty t = parse_unary();
+        convert(t, TY_INT);
+        emit(OP_I32_SUB);
+        return TY_INT;
+    }
+    if (accept("+")) {
+        Ty t = parse_unary();
+        convert(t, TY_INT);
+        return TY_INT;
+    }
+    if (accept("!")) {
+        Ty t = parse_unary();
+        to_bool(t);
+        emit(OP_I32_EQZ);
+        return TY_BOOL;
+    }
+    if (is("++") || is("--")) {
+        bool inc = is("++");
+        advance();
+        Local* l = local_named();
+        advance();
+        return inc_dec(l, inc, true);
+    }
+    return parse_primary();
+}
+
+Ty parse_mul() {
+    Ty t = parse_unary();
+    while (is("*") || is("/") || is("%")) {
+        int op = arith_op(cur.text);
+        advance();
+        convert(t, TY_INT);
+        convert(parse_unary(), TY_INT);
+        emit(op);
+        t = TY_INT;
+    }
+    return t;
+}
+
+Ty parse_add() {
+    Ty t = parse_mul();
+    while (is("+") || is("-")) {
+        int op = arith_op(cur.text);
+        advance();
+        convert(t, TY_INT);
+        convert(parse_mul(), TY_INT);
+        emit(op);
+        t = TY_INT;
+    }
+    return t;
+}
+
+Ty parse_rel() {
+    Ty t = parse_add();
+    while (is("<") || is(">") || is("<=") || is(">=")) {
+        int op = is("<") ? OP_I32_LT_S : is(">") ? OP_I32_GT_S : is("<=") ? OP_I32_LE_S : OP_I32_GE_S;
+        advance();
+        convert(t, TY_INT);
+        convert(parse_add(), TY_INT);
+        emit(op);
+        t = TY_BOOL;
+    }
+    return t;
+}
+
+Ty parse_eq() {
+    Ty t = parse_rel();
+    while (is("==") || is("!=")) {
+        int op = is("==") ? OP_I32_EQ : OP_I32_NE;
+        advance();
+        convert(t, TY_INT);
+        convert(parse_rel(), TY_INT);
+        emit(op);
+        t = TY_BOOL;
+    }
+    return t;
+}
+
+// a && b: якщо a хибне, b не обчислюється.
+Ty parse_and() {
+    Ty t = parse_eq();
+    while (accept("&&")) {
+        to_bool(t);
+        open_block(OP_IF, BLOCK_I32);
+        to_bool(parse_eq());
+        emit(OP_ELSE);
+        emit_const(0);
+        close_block();
+        t = TY_BOOL;
+    }
+    return t;
+}
+
+Ty parse_or() {
+    Ty t = parse_and();
+    while (accept("||")) {
+        to_bool(t);
+        open_block(OP_IF, BLOCK_I32);
+        emit_const(1);
+        emit(OP_ELSE);
+        to_bool(parse_and());
+        close_block();
+        t = TY_BOOL;
+    }
+    return t;
+}
+
+bool at_assign_op(const Token& t) {
+    if (t.kind != PUNCT) return false;
+    return same(t.text, "=") || same(t.text, "+=") || same(t.text, "-=") || same(t.text, "*=") ||
+           same(t.text, "/=") || same(t.text, "%=");
+}
+
+// x = v, x += v ...: значення присвоєння лишається на стеку (local.tee).
+Ty parse_assign() {
+    if (cur.kind == IDENT && at_assign_op(nxt)) {
+        Local* l = local_named();
+        advance();
+        bool plain = is("=");
+        int op = arith_op(cur.text);
+        advance();
+        if (!plain) {
+            if (l->ty != TY_INT) error("складене присвоєння лише для int");
+            emit_local(OP_LOCAL_GET, l->index);
+        }
+        convert(parse_assign(), plain ? l->ty : TY_INT);
+        if (!plain) emit(op);
+        emit_local(OP_LOCAL_TEE, l->index);
+        return l->ty;
+    }
+    return parse_or();
+}
+
+void parse_expr_stmt() {
+    Ty t = parse_assign();
+    if (t != TY_VOID) emit(OP_DROP);
+}
+
+// ------------------------------------------------------------ інструкції
+
+void parse_stmt();
+
+// int a = 1, b; — локалі wasm; без значення змінна дістає 0 (і в циклі теж).
+void parse_decl() {
+    Ty ty = parse_type();
+    if (ty == TY_VOID) error("змінна не може мати тип void");
+    for (;;) {
+        char name[MAX_TEXT];
+        expect_ident(name);
+        if (accept("=")) convert(parse_assign(), ty);
+        else emit_const(0);
+        Local* l = add_local(name, ty);  // ім'я видно після ініціалізатора
+        emit_local(OP_LOCAL_SET, l->index);
+        if (!accept(",")) break;
+    }
+    expect(";");
+}
+
+void parse_cond() {
+    expect("(");
+    to_bool(parse_assign());
+    expect(")");
+}
+
+void parse_scoped_stmt() {
+    open_scope();
+    parse_stmt();
+    close_scope();
+}
+
+void parse_while() {
+    open_block(OP_BLOCK, BLOCK_EMPTY);
+    int brk = depth - 1;
+    open_block(OP_LOOP, BLOCK_EMPTY);
+    int loop = depth - 1;
+    parse_cond();
+    emit(OP_I32_EQZ);
+    emit_br(OP_BR_IF, brk);
+    if (nloops == MAX_LOOPS) error("цикли вкладено надто глибоко");
+    brk_label[nloops] = brk;
+    cont_label[nloops] = loop;
+    nloops++;
+    parse_scoped_stmt();
+    nloops--;
+    emit_br(OP_BR, loop);
+    close_block();
+    close_block();
+}
+
+// for (init; cond; step) body: крок розбирається раніше за тіло, а виконується
+// після нього, тож його код відкладаємо в окремий буфер.
+void parse_for() {
+    expect("(");
+    open_scope();
+    if (at_type()) parse_decl();
+    else if (!accept(";")) {
+        parse_expr_stmt();
+        expect(";");
+    }
+    open_block(OP_BLOCK, BLOCK_EMPTY);
+    int brk = depth - 1;
+    open_block(OP_LOOP, BLOCK_EMPTY);
+    int loop = depth - 1;
+    if (!is(";")) {
+        to_bool(parse_assign());
+        emit(OP_I32_EQZ);
+        emit_br(OP_BR_IF, brk);
+    }
+    expect(";");
+    int step_at = code->len;
+    if (!is(")")) parse_expr_stmt();
+    expect(")");
+    Buf step;
+    buf_init(step);
+    for (int i = step_at; i < code->len; ++i) buf_byte(step, code->data[i]);
+    code->len = step_at;
+    open_block(OP_BLOCK, BLOCK_EMPTY);  // continue стрибає в кінець цього блоку
+    if (nloops == MAX_LOOPS) error("цикли вкладено надто глибоко");
+    brk_label[nloops] = brk;
+    cont_label[nloops] = depth - 1;
+    nloops++;
+    parse_scoped_stmt();
+    nloops--;
+    close_block();
+    buf_bytes(*code, step);
+    buf_free(step);
+    emit_br(OP_BR, loop);
+    close_block();
+    close_block();
+    close_scope();
+}
+
+void parse_stmt() {
+    if (accept("{")) {
+        open_scope();
+        while (!accept("}")) {
+            if (cur.kind == END) error("незакритий блок '{'");
+            parse_stmt();
+        }
+        close_scope();
+    } else if (at_type()) {
+        parse_decl();
+    } else if (accept("if")) {
+        parse_cond();
+        open_block(OP_IF, BLOCK_EMPTY);
+        parse_scoped_stmt();
+        if (accept("else")) {
+            emit(OP_ELSE);
+            parse_scoped_stmt();
+        }
+        close_block();
+    } else if (accept("while")) {
+        parse_while();
+    } else if (accept("for")) {
+        parse_for();
+    } else if (accept("return")) {
+        if (!is(";")) {
+            if (fn->ret == TY_VOID) error("void-функція не повертає значення");
+            convert(parse_assign(), fn->ret);
+        } else if (fn->ret != TY_VOID) {
+            error("функція має повернути значення");
+        }
+        expect(";");
+        emit(OP_RETURN);
+    } else if (accept("break")) {
+        if (nloops == 0) error("'break' поза циклом");
+        emit_br(OP_BR, brk_label[nloops - 1]);
+        expect(";");
+    } else if (accept("continue")) {
+        if (nloops == 0) error("'continue' поза циклом");
+        emit_br(OP_BR, cont_label[nloops - 1]);
+        expect(";");
+    } else if (accept(";")) {
+    } else {
+        parse_expr_stmt();
+        expect(";");
+    }
+}
+
+// ------------------------------------------------------------ верхній рівень
+
+// Оголошення функції: нове чи те саме, що вже було (прототип).
+int declare_func(const char* name, Ty ret, int nparams, Ty* params, bool imported) {
+    int f = find_func(name);
+    if (f >= 0) {
+        Func* old = &funcs[f];
+        bool match = old->ret == ret && old->nparams == nparams && old->imported == imported;
+        for (int i = 0; match && i < nparams; ++i) match = old->params[i] == params[i];
+        if (!match) error("оголошення функції не збігається з попереднім");
+        return f;
+    }
+    if (imported && seen_own) error("extern \"C\" має йти до власних функцій");
+    if (!imported) seen_own = true;
+    if (nfuncs == MAX_FUNCS) error("забагато функцій");
+    f = nfuncs++;
+    Func* g = &funcs[f];
+    copy_str(g->name, name, MAX_TEXT);
+    g->ret = ret;
+    g->nparams = nparams;
+    for (int i = 0; i < nparams; ++i) g->params[i] = params[i];
+    g->imported = imported;
+    g->defined = false;
+    g->type = type_index(nparams, ret != TY_VOID);
+    g->code.data = nullptr;
+    g->code.len = 0;
+    g->code.cap = 0;
+    return f;
+}
+
+void parse_function() {
+    bool imported = false;
+    if (accept("extern")) {
+        if (cur.kind != STRING || !same(cur.text, "C")) error("підтримується лише extern \"C\"");
+        advance();
+        imported = true;
+    }
+    Ty ret = parse_type();
+    char name[MAX_TEXT];
+    expect_ident(name);
+    expect("(");
+    Ty params[MAX_PARAMS];
+    char pnames[MAX_PARAMS][MAX_TEXT];
+    int n = 0;
+    if (is("void") && nxt.kind == PUNCT && same(nxt.text, ")")) advance();
+    if (!is(")")) {
+        for (;;) {
+            if (n == MAX_PARAMS) error("забагато параметрів");
+            params[n] = parse_type();
+            if (params[n] == TY_VOID) error("параметр не може мати тип void");
+            pnames[n][0] = '\0';
+            if (cur.kind == IDENT) expect_ident(pnames[n]);
+            ++n;
+            if (!accept(",")) break;
+        }
+    }
+    expect(")");
+    int f = declare_func(name, ret, n, params, imported);
+    if (accept(";")) return;
+    if (imported) error("extern \"C\" — лише оголошення без тіла");
+    if (funcs[f].defined) error("функцію вже визначено");
+    funcs[f].defined = true;
+
+    fn = &funcs[f];
+    Buf body;
+    buf_init(body);
+    code = &body;
+    nlocals = 0;
+    next_index = 0;
+    scope_depth = 0;
+    depth = 1;  // тіло функції — неявний блок
+    nloops = 0;
+    open_scope();
+    for (int i = 0; i < n; ++i) add_local(pnames[i][0] ? pnames[i] : "", params[i]);
+    expect("{");
+    while (!accept("}")) {
+        if (cur.kind == END) error("незакрите тіло функції");
+        parse_stmt();
+    }
+    close_scope();
+    if (ret != TY_VOID) emit_const(0);  // дійшли до кінця без return: 0, як main у C++
+    emit(OP_END);
+
+    // Запис для секції коду: локалі (усі i32 однією групою) і сам код.
+    Buf entry;
+    buf_init(entry);
+    int extra = next_index - n;
+    if (extra > 0) {
+        buf_uleb(entry, 1u);
+        buf_uleb(entry, static_cast<unsigned>(extra));
+        buf_byte(entry, 0x7f);
+    } else {
+        buf_uleb(entry, 0u);
+    }
+    buf_bytes(entry, body);
+    buf_free(body);
+    fn->code = entry;
+    code = nullptr;
+}
+
+// ------------------------------------------------------------ модуль
+
+void write_module() {
+    int main_f = find_func("main");
+    if (main_f < 0 || !funcs[main_f].defined) error("немає визначення функції main");
+    if (funcs[main_f].ret != TY_INT || funcs[main_f].nparams != 0) error("main має бути 'int main()'");
+    for (int i = 0; i < nfuncs; ++i)
+        if (!funcs[i].imported && !funcs[i].defined) error("функцію оголошено, але не визначено");
+
+    Buf out;
+    buf_init(out);
+    // магія \0asm і версія 1
+    buf_byte(out, 0x00);
+    buf_byte(out, 0x61);
+    buf_byte(out, 0x73);
+    buf_byte(out, 0x6d);
+    buf_byte(out, 0x01);
+    buf_byte(out, 0x00);
+    buf_byte(out, 0x00);
+    buf_byte(out, 0x00);
+
+    Buf sec;
+    buf_init(sec);
+    // 1: типи
+    buf_uleb(sec, static_cast<unsigned>(ntypes));
+    for (int i = 0; i < ntypes; ++i) {
+        buf_byte(sec, 0x60);
+        buf_uleb(sec, static_cast<unsigned>(types[i].nparams));
+        for (int k = 0; k < types[i].nparams; ++k) buf_byte(sec, 0x7f);
+        buf_uleb(sec, types[i].result ? 1u : 0u);
+        if (types[i].result) buf_byte(sec, 0x7f);
+    }
+    buf_section(out, 1, sec);
+
+    // 2: імпорти (env.ім'я)
+    int nimports = 0;
+    for (int i = 0; i < nfuncs; ++i)
+        if (funcs[i].imported) ++nimports;
+    if (nimports > 0) {
+        sec.len = 0;
+        buf_uleb(sec, static_cast<unsigned>(nimports));
+        for (int i = 0; i < nfuncs; ++i) {
+            if (!funcs[i].imported) continue;
+            buf_name(sec, "env");
+            buf_name(sec, funcs[i].name);
+            buf_byte(sec, 0x00);
+            buf_uleb(sec, static_cast<unsigned>(funcs[i].type));
+        }
+        buf_section(out, 2, sec);
+    }
+
+    // 3: функції (номер типу кожної визначеної)
+    sec.len = 0;
+    buf_uleb(sec, static_cast<unsigned>(nfuncs - nimports));
+    for (int i = nimports; i < nfuncs; ++i) buf_uleb(sec, static_cast<unsigned>(funcs[i].type));
+    buf_section(out, 3, sec);
+
+    // 5: пам'ять — одна сторінка (64 КіБ), на майбутнє
+    sec.len = 0;
+    buf_uleb(sec, 1u);
+    buf_byte(sec, 0x00);
+    buf_uleb(sec, 1u);
+    buf_section(out, 5, sec);
+
+    // 7: експорт main і memory
+    sec.len = 0;
+    buf_uleb(sec, 2u);
+    buf_name(sec, "main");
+    buf_byte(sec, 0x00);
+    buf_uleb(sec, static_cast<unsigned>(main_f));
+    buf_name(sec, "memory");
+    buf_byte(sec, 0x02);
+    buf_uleb(sec, 0u);
+    buf_section(out, 7, sec);
+
+    // 10: код
+    sec.len = 0;
+    buf_uleb(sec, static_cast<unsigned>(nfuncs - nimports));
+    for (int i = nimports; i < nfuncs; ++i) {
+        buf_uleb(sec, static_cast<unsigned>(funcs[i].code.len));
+        buf_bytes(sec, funcs[i].code);
+    }
+    buf_section(out, 10, sec);
+
+    for (int i = 0; i < out.len; ++i) putchar(out.data[i] & 0xff);
+    buf_free(sec);
+    buf_free(out);
+}
+
+int main() {
+    lx.ch = ' ';
+    lx.ahead = getchar();
+    lx.line = 1;
+    lex(nxt);
+    advance();
+    while (cur.kind != END) parse_function();
+    write_module();
+    for (int i = 0; i < nfuncs; ++i)
+        if (funcs[i].code.data) buf_free(funcs[i].code);
+    return 0;
+}

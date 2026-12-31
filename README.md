@@ -192,8 +192,10 @@ GitHub не відкриває HTML як сторінку: на сайті ти 
     Побітові операції й `unsigned` — для кодування LEB128.
 11. Самозбірка за принципом Вірта: stage 0 (kcc на C++) збирає stage 1 (kcc
     мовою kcc), фініш — stage 2 і stage 3 збігаються байт у байт. Аудит, міра й
-    порядок кроків — у [`docs/bootstrap.md`](docs/bootstrap.md). Найближчі
-    крок: тека `self/` — лексер, парсер і генератор мовою kcc.
+    порядок кроків — у [`docs/bootstrap.md`](docs/bootstrap.md). Почато:
+    `self/kcc.cpp` — stage 1, однопрохідний компілятор мовою kcc; уже
+    компілює `int`/`bool`, функції й цикли (hello, factorial, collatz,
+    fizzbuzz, primes) так само, як stage 0.
 12. Конструктори й деструктори, placement new і явний виклик деструктора в
     самій мові — коли вони спростять код самозбірного компілятора.
 13. Заміри: `Arena`/`Pool` проти стандартного `new`/`delete` на великих програмах.
@@ -257,6 +259,7 @@ build/kcc examples/primes.cpp --stats         # ще й статистика а�
 - `src/compiler.*` — конвеєр, `src/kcc_main.cpp` — драйвер `kcc`, `src/html_page.*` — сторінки
 - `src/wasm/wasm_api.cpp` — точки входу для збірки компілятора в wasm32
 - `docs/bootstrap.md` — шлях до самозбірки: аудит можливостей C++ у `src/` і план
+- `self/kcc.cpp` — stage 1: kcc мовою kcc (читає джерело з вводу, пише `.wasm` на вивід)
 - `examples/` — приклади, `examples/mistakes/` — типові помилки з пам'яттю для показу,
   `tests/` — тести, `demo/` — готові сторінки для показу
 - `.github/workflows/ci.yml` — CI: Linux, macOS, Windows

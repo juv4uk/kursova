@@ -16,6 +16,7 @@ const RUNTIME_ERRORS = {
 };
 
 class RuntimeError extends Error {}
+class ExitRequest extends Error {}  // exit(code): програма завершилась сама
 
 const bytes = readFileSync(process.argv[2]);
 const mod = await WebAssembly.compile(bytes);
@@ -32,6 +33,7 @@ const known = {
   print_i32: (v) => put(String(v)),
   print_bool: (v) => put(v ? "true" : "false"),
   kcc_runtime_error: (code) => { throw new RuntimeError(RUNTIME_ERRORS[code] || "помилка " + code); },
+  exit: (code) => { const e = new ExitRequest("exit"); e.code = code; throw e; },
 };
 const env = {};
 for (const imp of WebAssembly.Module.imports(mod)) {
@@ -46,6 +48,10 @@ let ret;
 try {
   ret = inst.exports.main();
 } catch (e) {
+  if (e instanceof ExitRequest) {
+    process.stdout.write(Buffer.from(out));
+    process.exit(((e.code % 256) + 256) % 256);
+  }
   process.stdout.write(Buffer.from(out));
   console.error((e instanceof RuntimeError ? "помилка виконання: " : "пастка: ") + e.message);
   process.exit(134);

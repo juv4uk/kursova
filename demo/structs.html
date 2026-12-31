@@ -79,7 +79,7 @@ const OUTPUT_LIMIT = 1 << 20;
 
 // Виконати модуль. Працює і в головному потоці, і у Worker-і, тому все
 // потрібне отримує аргументами. Функції, які програма може оголосити як
-// extern "C" і викликати: putchar, getchar, print_i32, print_bool.
+// extern "C" і викликати: putchar, getchar, print_i32, print_bool, exit.
 async function executeWasm(bytes, input, RUNTIME_ERRORS, OUTPUT_LIMIT, onOutput) {
   const mod = await WebAssembly.compile(bytes);
   let buf = [], total = 0;
@@ -91,13 +91,15 @@ async function executeWasm(bytes, input, RUNTIME_ERRORS, OUTPUT_LIMIT, onOutput)
   };
   const enc = new TextEncoder();
   const put = (s) => { for (const b of enc.encode(s)) push(b); };
-  let inPos = 0;
+  let inPos = 0, exitCode = null;
+  const EXIT = "kcc-exit";
   const known = {
     putchar: (c) => { push(c & 255); return c; },
     getchar: () => (inPos < input.length ? input[inPos++] : -1),
     print_i32: (v) => put(String(v)),
     print_bool: (v) => put(v ? "true" : "false"),
     kcc_runtime_error: (code) => { throw new Error(RUNTIME_ERRORS[code] || "помилка " + code); },
+    exit: (code) => { exitCode = code; throw EXIT; },
   };
   const env = {};
   for (const imp of WebAssembly.Module.imports(mod)) {
@@ -107,7 +109,10 @@ async function executeWasm(bytes, input, RUNTIME_ERRORS, OUTPUT_LIMIT, onOutput)
   }
   const inst = await WebAssembly.instantiate(mod, { env });
   let ret = null, trap = null, heap = null;
-  try { ret = inst.exports.main(); } catch (e) { trap = String((e && e.message) || e); }
+  try { ret = inst.exports.main(); } catch (e) {
+    if (e === EXIT) ret = exitCode;  // exit(n) — як повернення n з main
+    else trap = String((e && e.message) || e);
+  }
   flush();
   const x = inst.exports;
   if (x.__kcc_heap_live_blocks)
