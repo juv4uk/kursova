@@ -67,6 +67,10 @@ jobs:
       - name: Test
         run: ctest --test-dir build -C Debug --output-on-failure
 
+      - name: Звіт про фактичну межу самокомпіляції Stage 1
+        if: matrix.cxx == 'g++'
+        run: node tests/support/check_self_progress.mjs build/kcc self/kcc.cpp tests/stage1-self-progress.txt tests/support/run_wasm.mjs
+
       - name: Run example
         run: |
           if [ -x build/kursova ]; then ./build/kursova; else ./build/Debug/kursova.exe; fi
