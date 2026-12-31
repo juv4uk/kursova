@@ -65,3 +65,42 @@ jobs:
       - name: Run example
         run: |
           if [ -x build/kursova ]; then ./build/kursova; else ./build/Debug/kursova.exe; fi
+
+  browser-page:
+    name: Компілятор у браузері (kcc.html)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install clang and wasm32-wasi libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-18 lld-18 \
+            wasi-libc libc++-18-dev-wasm32 libc++abi-18-dev-wasm32 libclang-rt-18-dev-wasm32
+
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DKCC_BROWSER=ON
+
+      - name: Build kcc, kcc.wasm and pages
+        run: cmake --build build --parallel --target kcc browser_compiler pages
+
+      - name: Test pages
+        run: |
+          test -s build/kcc.html
+          test -s build/kcc-compiler.wasm
+          ctest --test-dir build -R 'browser|page_' --output-on-failure
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kcc-browser
+          path: |
+            build/kcc.html
+            build/kcc-compiler.wasm
+            build/pages/*.html
+          if-no-files-found: error
