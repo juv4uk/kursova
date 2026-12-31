@@ -63,7 +63,14 @@ for (;;) {
 }
 if (at < 0) {
   const tail = out.slice(Math.max(0, out.length - 300)).toString("utf8");
-  console.error(`FAIL: Stage 1 спинився з кодом ${r.status}, але рядка "self: рядок N" у виводі немає:\n${tail}`);
+  const stderr = (r.stderr || Buffer.alloc(0)).toString("utf8");
+  const stderrTail = stderr.slice(Math.max(0, stderr.length - 2000));
+  const spawnError = r.error ? String(r.error) : "none";
+  const signal = r.signal || "none";
+  console.error(
+    `FAIL: Stage 1 спинився з кодом ${r.status}, signal=${signal}, spawnError=${spawnError}, ` +
+    `але рядка "self: рядок N" у stdout немає.\nstdout:\n${tail}\nstderr:\n${stderrTail}`
+  );
   rmSync(work, { recursive: true, force: true });
   process.exit(1);
 }
