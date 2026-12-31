@@ -28,5 +28,6 @@ int main() {
     int* pointer = &counter;
     *pointer = counter + 1;
     if (counter != 43) return 4;
+    *pointer + 1;  // звичайний вираз розіменування не є присвоєнням
     return 0;
 }
