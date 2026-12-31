@@ -2165,7 +2165,7 @@ void parse_expr_stmt() {
         int g = -1;
         if (!l) g = find_global(cur.text);
         Ty pointer = l ? l->ty : (g >= 0 ? globals[g].ty : TY_VOID);
-        if (is_array(pointer)) {
+        if (is_array(pointer) && !is_struct(array_elem(pointer))) {
             Ty elem = array_elem(pointer);
             if (is_array(elem) || is_struct(elem))
                 error("присвоєння елементу такого масиву поки не підтримується");
