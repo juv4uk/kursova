@@ -1070,7 +1070,8 @@ void emit_heap_allocate() {
     emit_local(OP_LOCAL_SET, total_local);
     close_block();
 
-    // First-fit: вільний список зберігає посилання в першому слові payload.
+    // First-fit: вільний список упорядкований за адресою, посилання лежить
+    // у першому слові payload.
     emit_wasm_global_get(FREE_LIST_GLOBAL);
     emit_local(OP_LOCAL_SET, cur_local);
     emit_const(0);
@@ -1103,18 +1104,8 @@ void emit_heap_allocate() {
     emit_i32_load();
     emit_local(OP_LOCAL_SET, next_local);
 
-    emit_local(OP_LOCAL_GET, prev_local);
-    emit(OP_I32_EQZ);
-    open_block(OP_IF, BLOCK_EMPTY);
-    emit_local(OP_LOCAL_GET, next_local);
-    emit_wasm_global_set(FREE_LIST_GLOBAL);
-    emit(OP_ELSE);
-    emit_local(OP_LOCAL_GET, prev_local);
-    emit_local(OP_LOCAL_GET, next_local);
-    emit_i32_store();
-    close_block();
-
-    // Якщо залишок щонайменше 16 байтів, відокремити його у вільний блок.
+    // Якщо залишок щонайменше 16 байтів, він стає вільним блоком на місці
+    // знайденого: порядок списку за адресою зберігається.
     emit_local(OP_LOCAL_GET, block_size_local);
     emit_local(OP_LOCAL_GET, total_local);
     emit(OP_I32_SUB);
@@ -1142,16 +1133,27 @@ void emit_heap_allocate() {
     emit_local(OP_LOCAL_GET, tail_header_local);
     emit_const(8);
     emit(OP_I32_ADD);
-    emit_wasm_global_get(FREE_LIST_GLOBAL);
+    emit_local(OP_LOCAL_GET, next_local);
     emit_i32_store();
 
     emit_local(OP_LOCAL_GET, tail_header_local);
     emit_const(8);
     emit(OP_I32_ADD);
-    emit_wasm_global_set(FREE_LIST_GLOBAL);
+    emit_local(OP_LOCAL_SET, next_local);
 
     emit_local(OP_LOCAL_GET, header_local);
     emit_local(OP_LOCAL_GET, total_local);
+    emit_i32_store();
+    close_block();
+
+    emit_local(OP_LOCAL_GET, prev_local);
+    emit(OP_I32_EQZ);
+    open_block(OP_IF, BLOCK_EMPTY);
+    emit_local(OP_LOCAL_GET, next_local);
+    emit_wasm_global_set(FREE_LIST_GLOBAL);
+    emit(OP_ELSE);
+    emit_local(OP_LOCAL_GET, prev_local);
+    emit_local(OP_LOCAL_GET, next_local);
     emit_i32_store();
     close_block();
 
@@ -1214,6 +1216,10 @@ void emit_heap_allocate() {
 void emit_heap_deallocate() {
     int header_local = alloc_temp();
     int tag_local = alloc_temp();
+    int prev_local = alloc_temp();
+    int next_local = alloc_temp();
+    int size_local = alloc_temp();
+    int prev_size_local = alloc_temp();
 
     // delete nullptr — порожня операція.
     emit_local(OP_LOCAL_GET, heap_pointer_local);
@@ -1279,11 +1285,100 @@ void emit_heap_deallocate() {
     emit(OP_I32_ADD);
     emit_const(HEAP_FREE_TAG);
     emit_i32_store();
-    emit_local(OP_LOCAL_GET, heap_pointer_local);
+
+    // Вільний список упорядкований за адресою, тож сусіди в пам'яті —
+    // сусіди в списку: знаходимо місце блока між prev і next.
+    emit_const(0);
+    emit_local(OP_LOCAL_SET, prev_local);
     emit_wasm_global_get(FREE_LIST_GLOBAL);
+    emit_local(OP_LOCAL_SET, next_local);
+    open_block(OP_BLOCK, BLOCK_EMPTY);
+    int search_end = depth - 1;
+    open_block(OP_LOOP, BLOCK_EMPTY);
+    int search_loop = depth - 1;
+    emit_local(OP_LOCAL_GET, next_local);
+    emit(OP_I32_EQZ);
+    emit_br(OP_BR_IF, search_end);
+    emit_local(OP_LOCAL_GET, next_local);
+    emit_local(OP_LOCAL_GET, heap_pointer_local);
+    emit(OP_I32_GE_U);
+    emit_br(OP_BR_IF, search_end);
+    emit_local(OP_LOCAL_GET, next_local);
+    emit_local(OP_LOCAL_SET, prev_local);
+    emit_local(OP_LOCAL_GET, next_local);
+    emit_i32_load();
+    emit_local(OP_LOCAL_SET, next_local);
+    emit_br(OP_BR, search_loop);
+    close_block();
+    close_block();
+
+    emit_local(OP_LOCAL_GET, header_local);
+    emit_i32_load();
+    emit_local(OP_LOCAL_SET, size_local);
+
+    // Злиття з наступним: блок закінчується там, де починається next.
+    emit_local(OP_LOCAL_GET, next_local);
+    open_block(OP_IF, BLOCK_EMPTY);
+    emit_local(OP_LOCAL_GET, heap_pointer_local);
+    emit_local(OP_LOCAL_GET, size_local);
+    emit(OP_I32_ADD);
+    emit_local(OP_LOCAL_GET, next_local);
+    emit(OP_I32_EQ);
+    open_block(OP_IF, BLOCK_EMPTY);
+    emit_local(OP_LOCAL_GET, size_local);
+    emit_local(OP_LOCAL_GET, next_local);
+    emit_const(8);
+    emit(OP_I32_SUB);
+    emit_i32_load();
+    emit(OP_I32_ADD);
+    emit_local(OP_LOCAL_SET, size_local);
+    emit_local(OP_LOCAL_GET, header_local);
+    emit_local(OP_LOCAL_GET, size_local);
     emit_i32_store();
+    emit_local(OP_LOCAL_GET, next_local);
+    emit_i32_load();
+    emit_local(OP_LOCAL_SET, next_local);
+    close_block();
+    close_block();
+
+    emit_local(OP_LOCAL_GET, heap_pointer_local);
+    emit_local(OP_LOCAL_GET, next_local);
+    emit_i32_store();
+
+    // Злиття з попереднім: prev закінчується там, де починається блок.
+    emit_local(OP_LOCAL_GET, prev_local);
+    emit(OP_I32_EQZ);
+    open_block(OP_IF, BLOCK_EMPTY);
     emit_local(OP_LOCAL_GET, heap_pointer_local);
     emit_wasm_global_set(FREE_LIST_GLOBAL);
+    emit(OP_ELSE);
+    emit_local(OP_LOCAL_GET, prev_local);
+    emit_const(8);
+    emit(OP_I32_SUB);
+    emit_i32_load();
+    emit_local(OP_LOCAL_SET, prev_size_local);
+    emit_local(OP_LOCAL_GET, prev_local);
+    emit_local(OP_LOCAL_GET, prev_size_local);
+    emit(OP_I32_ADD);
+    emit_local(OP_LOCAL_GET, heap_pointer_local);
+    emit(OP_I32_EQ);
+    open_block(OP_IF, BLOCK_EMPTY);
+    emit_local(OP_LOCAL_GET, prev_local);
+    emit_const(8);
+    emit(OP_I32_SUB);
+    emit_local(OP_LOCAL_GET, prev_size_local);
+    emit_local(OP_LOCAL_GET, size_local);
+    emit(OP_I32_ADD);
+    emit_i32_store();
+    emit_local(OP_LOCAL_GET, prev_local);
+    emit_local(OP_LOCAL_GET, next_local);
+    emit_i32_store();
+    emit(OP_ELSE);
+    emit_local(OP_LOCAL_GET, prev_local);
+    emit_local(OP_LOCAL_GET, heap_pointer_local);
+    emit_i32_store();
+    close_block();
+    close_block();
     close_block();
 }
 

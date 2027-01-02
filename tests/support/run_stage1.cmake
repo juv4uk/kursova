@@ -2,6 +2,7 @@
 # компілює SRC, і програма мусить поводитися так само, як скомпільована stage 0.
 # З CXX ще й рідна збірка stage 1 (g++) мусить дати ті самі байти .wasm.
 # Рядок "// stage1-error: текст" у SRC: stage 1 має відмовити з цим текстом.
+# Рядок "// expect-exit: N": обидва стейджі мають повернути саме N.
 file(MAKE_DIRECTORY ${WORK})
 
 execute_process(COMMAND ${KCC} ${STAGE1} -o ${WORK}/stage1.wasm RESULT_VARIABLE rc ERROR_VARIABLE err)
@@ -75,6 +76,16 @@ if(NOT "${rc1}" STREQUAL "${rc0}")
 endif()
 if(NOT "${out1}" STREQUAL "${out0}")
   message(FATAL_ERROR "вивід різниться\n--- stage 1 ---\n${out1}\n--- stage 0 ---\n${out0}")
+endif()
+
+# // expect-exit: N — обидва стейджі мають завершитися саме з цим кодом,
+# а не лише з однаковим.
+file(STRINGS ${SRC} expect_exit REGEX "^// expect-exit: *[0-9]+$" ENCODING UTF-8)
+if(expect_exit)
+  string(REGEX REPLACE "^// expect-exit: *" "" expect_exit "${expect_exit}")
+  if(NOT "${rc1}" STREQUAL "${expect_exit}")
+    message(FATAL_ERROR "код виходу ${rc1}, а чекав ${expect_exit}\n${err1}")
+  endif()
 endif()
 
 if(CXX)

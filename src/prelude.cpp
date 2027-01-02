@@ -7,10 +7,12 @@ namespace kcc {
 // Кожен блок має заголовок із двох int перед корисними даними:
 //   h[0] — розмір блоку в байтах разом із заголовком (кратний 8);
 //   h[1] — стан: kNewTag + вид (1 — new, 2 — new[]) або kFreeTag.
-// Вільні блоки зв'язані в список: у першому int корисної частини лежить адреса
-// наступного. new шукає перший вільний блок, що підходить (first fit), і за
-// потреби відрізає від нього хвіст; інакше бере місце з вершини купи й, коли
-// пам'яті бракує, просить нові сторінки через memory.grow.
+// Вільні блоки зв'язані в список, упорядкований за адресою: у першому int
+// корисної частини лежить адреса наступного. new шукає перший вільний блок,
+// що підходить (first fit), і за потреби відрізає від нього хвіст; інакше бере
+// місце з вершини купи й, коли пам'яті бракує, просить нові сторінки через
+// memory.grow. delete вставляє блок на його місце в списку й зливає його із
+// сусідами, що лежать у пам'яті впритул.
 // delete перевіряє заголовок: так ловляться подвійне звільнення, delete чужої
 // адреси і плутанина delete / delete[]. Лічильники живих блоків дають звіт
 // про витоки після main.
@@ -37,16 +39,16 @@ int* __kcc_new(int bytes, int kind) {
         int* h = p - 2;
         if (h[0] >= size) {
             int* next = reinterpret_cast<int*>(p[0]);
-            if (prev == nullptr) __kcc_free_list = next;
-            else prev[0] = reinterpret_cast<int>(next);
             if (h[0] - size >= 16) {
                 int* tail = h + size / 4;
                 tail[0] = h[0] - size;
                 tail[1] = kFreeTag;
-                tail[2] = reinterpret_cast<int>(__kcc_free_list);
-                __kcc_free_list = tail + 2;
+                tail[2] = reinterpret_cast<int>(next);
+                next = tail + 2;
                 h[0] = size;
             }
+            if (prev == nullptr) __kcc_free_list = next;
+            else prev[0] = reinterpret_cast<int>(next);
             h[1] = kNewTag + kind;
             __kcc_live_blocks++;
             __kcc_live_bytes += h[0] - 8;
@@ -86,8 +88,30 @@ void __kcc_delete(int* p, int kind) {
     h[1] = kFreeTag;
     __kcc_live_blocks--;
     __kcc_live_bytes -= h[0] - 8;
-    p[0] = reinterpret_cast<int>(__kcc_free_list);
-    __kcc_free_list = p;
+
+    int* prev = nullptr;
+    int* next = __kcc_free_list;
+    while (next != nullptr && reinterpret_cast<int>(next) < addr) {
+        prev = next;
+        next = reinterpret_cast<int*>(next[0]);
+    }
+    if (next != nullptr && addr + h[0] == reinterpret_cast<int>(next)) {
+        int* nh = next - 2;
+        h[0] = h[0] + nh[0];
+        next = reinterpret_cast<int*>(next[0]);
+    }
+    p[0] = reinterpret_cast<int>(next);
+    if (prev == nullptr) {
+        __kcc_free_list = p;
+        return;
+    }
+    int* ph = prev - 2;
+    if (reinterpret_cast<int>(prev) + ph[0] == addr) {
+        ph[0] = ph[0] + h[0];
+        prev[0] = reinterpret_cast<int>(next);
+    } else {
+        prev[0] = addr;
+    }
 }
 
 void __kcc_zero(int* p, int bytes) {
